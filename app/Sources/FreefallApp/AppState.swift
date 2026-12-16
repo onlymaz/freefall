@@ -1143,7 +1143,10 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) {
+            try? d.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
     }
 }
 

@@ -9,25 +9,36 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
+    private let lock = NSLock()
     var task: URLSessionWebSocketTask?
     lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-    public private(set) var isOpen = false
-    public private(set) var sentFrames = 0
-    public private(set) var sentEvents = 0
+    private var _isOpen = false
+    private var _sentFrames = 0
+    private var _sentEvents = 0
+    public var isOpen: Bool { lock.lock(); defer { lock.unlock() }; return _isOpen }
+    public var sentFrames: Int { lock.lock(); defer { lock.unlock() }; return _sentFrames }
+    public var sentEvents: Int { lock.lock(); defer { lock.unlock() }; return _sentEvents }
 
     public init(url: URL) { self.url = url }
 
     public func connect() {
         let t = session.webSocketTask(with: url)
         t.maximumMessageSize = 16 << 20
+        lock.lock()
         task = t
+        lock.unlock()
         t.resume()
         receive()
     }
 
     public func close() {
-        task?.cancel(with: .normalClosure, reason: nil)
-        isOpen = false
+        lock.lock()
+        let t = task
+        task = nil
+        _isOpen = false
+        lock.unlock()
+        t?.cancel(with: .normalClosure, reason: nil)
+        session.invalidateAndCancel()
     }
 
     /// Tests read outgoing events here (no socket needed).
@@ -35,22 +46,31 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func send(_ env: Envelope) {
         guard let text = try? env.encoded() else { return }
-        sentEvents += 1
+        lock.lock()
+        _sentEvents += 1
+        let t = task
+        lock.unlock()
         sentTap?(env)
-        task?.send(.string(text)) { [weak self] err in
+        t?.send(.string(text)) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
         }
     }
 
     public func send(media: MediaFrame) {
-        sentFrames += 1
-        task?.send(.data(media.encoded())) { [weak self] err in
+        lock.lock()
+        _sentFrames += 1
+        let t = task
+        lock.unlock()
+        t?.send(.data(media.encoded())) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
         }
     }
 
     func receive() {
-        task?.receive { [weak self] result in
+        lock.lock()
+        let t = task
+        lock.unlock()
+        t?.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let e):
@@ -67,14 +87,19 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     func closed(_ why: String) {
-        guard isOpen || task != nil else { return }
-        isOpen = false
+        lock.lock()
+        guard _isOpen || task != nil else { lock.unlock(); return }
+        _isOpen = false
         task = nil
+        lock.unlock()
         DispatchQueue.main.async { self.onClose?(why) }
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        isOpen = true
+        lock.lock()
+        guard task === webSocketTask else { lock.unlock(); return }
+        _isOpen = true
+        lock.unlock()
         DispatchQueue.main.async { self.onOpen?() }
     }
 

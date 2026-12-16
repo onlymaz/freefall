@@ -137,8 +137,9 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         for k in mains:
             evs.append(OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=flags))
             evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=flags))
-        for m in reversed(mods):
-            acc &= ~flags_for([m]) | f
+        for i in range(len(mods) - 1, -1, -1):
+            m = mods[i]
+            acc = f | flags_for(mods[:i])
             evs.append(OSEvent("key_up", keycode=KEY_CODES[m], key=m, flags=acc))
         return evs
 

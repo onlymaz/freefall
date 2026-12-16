@@ -87,6 +87,12 @@ public enum BrainLaunch {
     public static func childEnvironment(base: [String: String], keys: [String: String],
                                         ownerToken: String? = nil) -> [String: String] {
         var env = base
+        for k in Array(env.keys) {
+            if k.hasPrefix("DYLD_") || k.hasPrefix("PYTHON") || k.hasPrefix("FREEFALL_UPDATE_TEST_")
+                || k == "FREEFALL_ALLOW_CLEARTEXT_BASE_URL" {
+                env.removeValue(forKey: k)
+            }
+        }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
@@ -167,6 +173,7 @@ public enum BrainLaunch {
               components.fragment == nil,
               components.port.map({ (1...65535).contains($0) }) ?? true
         else { return nil }
+        if scheme == "ws" && localEndpoint(trimmed) == nil { return nil }
         return components.url
     }
 

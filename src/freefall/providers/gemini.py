@@ -91,7 +91,10 @@ class GeminiProvider:
     ) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
-        url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
+        model = self.model.removeprefix("models/")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+            raise ProviderError(f"invalid Gemini model id: {self.model!r}")
+        url = f"{self.base_url}/models/{model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
         self.timing = StreamTiming()
         payload = build_payload(messages, images, max_tokens, self.thinking)

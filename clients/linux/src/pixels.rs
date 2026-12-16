@@ -55,10 +55,16 @@ pub fn to_rgb(data: &[u8], width: u32, height: u32, stride: usize, f: PixelForma
         other => return Err(format!("unsupported pixel size: {other} bits")),
     };
     let (w, h) = (width as usize, height as usize);
-    if stride < w * bytes || data.len() < stride * h.saturating_sub(1) + w * bytes {
+    let row_bytes = w.checked_mul(bytes).ok_or("image size overflow")?;
+    let need = stride
+        .checked_mul(h.saturating_sub(1))
+        .and_then(|n| n.checked_add(row_bytes))
+        .ok_or("image size overflow")?;
+    if stride < row_bytes || data.len() < need {
         return Err("short image".into());
     }
-    let mut out = Vec::with_capacity(w * h * 3);
+    let cap = w.checked_mul(h).and_then(|n| n.checked_mul(3)).ok_or("image size overflow")?;
+    let mut out = Vec::with_capacity(cap);
     for y in 0..h {
         let row = &data[y * stride..y * stride + w * bytes];
         // The common X11 and PipeWire layouts already have byte-sized channels.
@@ -120,7 +126,10 @@ impl Canvas {
         let y1 = dy.max(clip[1]).max(0);
         let x2 = (dx + sw as i64).min(clip[0] + clip[2]).min(self.width as i64);
         let y2 = (dy + sh as i64).min(clip[1] + clip[3]).min(self.height as i64);
-        if x2 <= x1 || y2 <= y1 || src.len() < sw as usize * sh as usize * 3 {
+        let need = (sw as usize)
+            .checked_mul(sh as usize)
+            .and_then(|n| n.checked_mul(3));
+        if x2 <= x1 || y2 <= y1 || need.is_none_or(|n| src.len() < n) {
             return 0;
         }
         let n = (x2 - x1) as usize;

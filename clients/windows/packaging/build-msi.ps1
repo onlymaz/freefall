@@ -186,7 +186,16 @@ Remove-Item -LiteralPath $BuildVenv -Recurse -Force
 #   -B and -f, as the macOS DMG build does: -I ignores PYTHONDONTWRITEBYTECODE,
 #   so the modules compileall and its workers import would be cached with full
 #   paths first and then skipped as up to date.
-Get-ChildItem -LiteralPath $SitePackages -Recurse -Filter "direct_url.json" | Remove-Item -Force
+Get-ChildItem -LiteralPath $SitePackages -Recurse -Filter "direct_url.json" | ForEach-Object {
+  $Dist = $_.Directory
+  $Record = Join-Path $Dist.FullName "RECORD"
+  $Entry = "$($Dist.Name)/direct_url.json,"
+  if (Test-Path -LiteralPath $Record) {
+    $Keep = @(Get-Content -LiteralPath $Record | Where-Object { -not $_.StartsWith($Entry) })
+    Set-Content -LiteralPath $Record -Value $Keep -Encoding UTF8
+  }
+  Remove-Item -LiteralPath $_.FullName -Force
+}
 # Leave out what the brain never runs, as PRUNE_SITE in scripts\dmg_brain.py
 # does for the DMG. setuptools only builds the brain above: its unsigned cli
 # and gui launchers would ship, and distutils-precedence.pth would run at every
@@ -279,9 +288,12 @@ $Unsigned | ForEach-Object { Write-Host "  $($_.FullName.Substring($Stage.Length
 Write-Host "4/4 MSI (WiX $WixVersion)"
 # Keep each pin in its own directory so changing -WixVersion or building
 # another release cannot silently reuse the previous wix.exe.
+if (-not [regex]::IsMatch($WixVersion, '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')) {
+  throw "invalid WixVersion: $WixVersion"
+}
 $Tools = Join-Path $Out ("tools\wix-" + [Uri]::EscapeDataString($WixVersion))
 if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
-  dotnet tool install --tool-path $Tools wix --version $WixVersion
+  dotnet tool install --tool-path $Tools wix --version $WixVersion --add-source https://api.nuget.org/v3/index.json --ignore-failed-sources
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
 $Wix = Join-Path $Tools "wix.exe"

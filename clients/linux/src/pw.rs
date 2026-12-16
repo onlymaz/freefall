@@ -121,11 +121,10 @@ impl PipeWireFrames {
                         let [w, h] = n.size;
                         let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
                         let end = offset.saturating_add(size).min(bytes.len());
-                        if w == 0
-                            || h == 0
-                            || end <= offset
-                            || end - offset < stride * (h as usize - 1) + w as usize * 4
-                        {
+                        let need = stride
+                            .checked_mul((h as usize).saturating_sub(1))
+                            .and_then(|n| (w as usize).checked_mul(4).and_then(|r| n.checked_add(r)));
+                        if w == 0 || h == 0 || end <= offset || need.is_none_or(|n| end - offset < n) {
                             return;
                         }
                         let frame = RawFrame {

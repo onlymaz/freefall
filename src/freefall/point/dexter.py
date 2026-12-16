@@ -467,6 +467,12 @@ class DexterPointer:
                 state[4] = 0.0  # a scroll is reported once
         finally:
             recv_task.cancel()
+            if result.status in ("stopped", "timeout", "error"):
+                while not queue.empty():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
             queue.put_nowait(None)
             await asyncio.gather(recv_task, return_exceptions=True)
             # Let lines already decided finish: they are short and gated.

@@ -37,6 +37,7 @@ public enum OpenTarget: Equatable, Sendable {
             else { throw LinkError.invalid }
         } else {
             guard let host = parts.percentEncodedHost, !host.isEmpty, !host.contains("%"),
+                  !(text.range(of: #"^https?://[^/?#]+:(?:[/?#]|$)"#, options: .regularExpression) != nil),
                   parts.port.map({ (1...65535).contains($0) }) ?? true else { throw LinkError.invalid }
         }
         return url

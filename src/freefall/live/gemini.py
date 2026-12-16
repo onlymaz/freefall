@@ -124,19 +124,26 @@ class GeminiLiveBackend:
         while True:
             try:
                 msg = await s.recv_message()
-            except ProviderError as exc:
+            except (ProviderError, ValueError, TypeError) as exc:
                 yield LiveEvent("error", text=str(exc))
                 yield LiveEvent("closed")
                 return
             if "error" in msg:
                 err = msg["error"]
-                yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
+                text = err.get("status") or err.get("code") or "error" if isinstance(err, dict) else err
+                yield LiveEvent("error", text=str(text))
                 continue
             call = msg.get("toolCall")
             if isinstance(call, dict):
                 for fc in call.get("functionCalls") or []:
+                    if not isinstance(fc, dict):
+                        continue
+                    args = fc.get("args")
                     yield LiveEvent(
-                        "tool_call", call_id=str(fc.get("id", "")), name=fc.get("name", ""), args=fc.get("args") or {}
+                        "tool_call",
+                        call_id=str(fc.get("id", "")),
+                        name=str(fc.get("name", "")),
+                        args=args if isinstance(args, dict) else {},
                     )
             cancel = msg.get("toolCallCancellation") or msg.get("tool_call_cancellation")
             if isinstance(cancel, dict):
@@ -164,8 +171,11 @@ class GeminiLiveBackend:
                         if not isinstance(part, dict) or part.get("thought"):
                             continue
                         inline = part.get("inlineData")
-                        if isinstance(inline, dict) and inline.get("data"):
-                            yield LiveEvent("audio_out", audio=base64.b64decode(inline["data"]))
+                        if isinstance(inline, dict) and isinstance(inline.get("data"), str) and inline["data"]:
+                            try:
+                                yield LiveEvent("audio_out", audio=base64.b64decode(inline["data"]))
+                            except ValueError:
+                                yield LiveEvent("error", text="invalid base64 audio")
                         if part.get("text") and not interrupted:
                             yield LiveEvent("transcript_out", text=part["text"])
                 out = sc.get("outputTranscription")

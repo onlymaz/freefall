@@ -60,7 +60,12 @@ class JevDecider:
         if not questions:
             return []
         validate(questions)
-        key = self.api_key or os.environ["OPENROUTER_API_KEY" if self.openrouter else "TYPESAFE_API_KEY"]
+        from .base import MalformedDecision
+
+        env_name = "OPENROUTER_API_KEY" if self.openrouter else "TYPESAFE_API_KEY"
+        key = self.api_key or os.environ.get(env_name)
+        if not key:
+            raise RuntimeError(f"missing {env_name}")
         start = perf_counter()
         evidence = {"text": text, "context": state or {}}
         body = {"model": self.model, "state": evidence, "questions": systemone_questions(questions)}
@@ -89,14 +94,19 @@ class JevDecider:
         headers = {"Authorization": f"Bearer {key}"}
         if images and not self.openrouter:
             headers["TypeSafe-Danger-Zone-Images"] = "true"
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"{self.base_url}/{path}",
-                json=body,
-                headers=headers,
-            )
-            response.raise_for_status()
+        from ..providers._http import client as http_client
+
+        response = await http_client(self.base_url).post(
+            f"{self.base_url}/{path}",
+            json=body,
+            headers=headers,
+            timeout=30,
+        )
+        response.raise_for_status()
+        try:
             return systemone_answers(questions, response.json(), self.name, start)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise MalformedDecision(f"invalid Jev response: {type(exc).__name__}") from exc
 
 
 def create(model, config):

@@ -29,7 +29,7 @@ enum Probe {
             let f = n.frame.map { String(format: " @%.0f,%.0f %.0fx%.0f", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
             let id = n.identifier.isEmpty ? "" : " #\(n.identifier)"
             print(String(repeating: "  ", count: d) + n.description + id + f)
-            if d < depth { for c in n.children { walk(c, d + 1) } }
+            if !n.isSecure, d < depth { for c in n.children { walk(c, d + 1) } }
         }
         // Windows only: the menu bar holds system menus (recent items etc.).
         print(root.description)
@@ -66,7 +66,7 @@ enum Probe {
 
     static func read(app name: String, id: String) -> String {
         let n = node(app: name, id: id)
-        return n.value ?? n.title
+        return n.isSecure ? "" : (n.value ?? n.title)
     }
 
     /// Run command lines locally (no brain). Coordinates are frame pixels of

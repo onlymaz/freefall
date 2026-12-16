@@ -147,9 +147,9 @@ fn normalizer() -> &'static Normalizer {
         // Python: (['"])([\w./-]*)\1. The class has no quote, so the
         // backreference is the same as one alternative per quote.
         quoted: Regex::new(&format!(r#"'([{WORD}./\-]*)'|"([{WORD}./\-]*)""#)).unwrap(),
-        // Python: \\(?=[A-Za-z0-9]). The kept character is never a
+        // Python: \\(?=[A-Za-z0-9-]). The kept character is never a
         // backslash, so consuming it finds the same matches.
-        escape: Regex::new(r"\\([A-Za-z0-9])").unwrap(),
+        escape: Regex::new(r"\\([A-Za-z0-9-])").unwrap(),
     })
 }
 
@@ -158,6 +158,8 @@ pub fn normalize_for_deny(text: &str) -> String {
     let n = normalizer();
     let out = n.ifs.replace_all(text, " ");
     // A backslash before a line break continues the command on the next line.
+    // Keep a space here (matching Python's normalize_for_deny); rules.rs also
+    // checks join_continuations(text) so `su\\\ndo` reads as `sudo`.
     let out = n.continuation.replace_all(&out, " ");
     // Quotes inside or around a bare word vanish in the shell: ba''sh,
     // b"a"sh, 'sh' and $'curl' run bash, sh and curl. Inside $'...' the

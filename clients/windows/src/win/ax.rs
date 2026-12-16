@@ -210,6 +210,11 @@ impl Accessibility for WinAx {
         let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
         let mut e = found;
         e.patterns = Self::patterns(&live);
+        // Re-check IsPassword on the live element: it may have switched since tree().
+        let live_password = unsafe { live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) };
+        if live_password {
+            e.is_password = true;
+        }
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
         let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
@@ -248,9 +253,13 @@ impl Accessibility for WinAx {
                     .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
                     .and_then(|p| p.DoDefaultAction()),
                 UiaAct::Focus => live.SetFocus(),
-                UiaAct::SetValue(v) => live
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
+                UiaAct::SetValue(v) => {
+                    if live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+                        return Err("bad_command: refusing to write a password field".into());
+                    }
+                    live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .and_then(|p| p.SetValue(&BSTR::from(v.as_str())))
+                }
             }
         }
         .map_err(err("act"))?;

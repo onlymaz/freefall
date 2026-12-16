@@ -3,7 +3,7 @@
 # Licenses: permissive only. Sources: crates.io only, no git dependencies.
 
 [graph]
-all-features = false
+all-features = true
 
 [advisories]
 version = 2

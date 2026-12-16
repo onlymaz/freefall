@@ -269,6 +269,9 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        self._live_starting = False
+        self._closed = False
+        self._guard_tasks = set()
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -510,7 +513,10 @@ class Session:
                 work = self.refresh_guard()
             if work is not None:
                 try:
-                    self.guard_refresh = asyncio.get_running_loop().create_task(work)
+                    task = asyncio.get_running_loop().create_task(work)
+                    self.guard_refresh = task
+                    self._guard_tasks.add(task)
+                    task.add_done_callback(self._guard_tasks.discard)
                 except RuntimeError:
                     work.close()  # no event loop (unit tests)
             return
@@ -688,6 +694,7 @@ class Session:
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
                 self.state.pop("ax_focus", None)
+                self.state.pop("held", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
@@ -729,7 +736,9 @@ class Session:
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
-                self.resolve(d["query_id"], d)
+                qid = d.get("query_id")
+                if isinstance(qid, str) and qid.startswith("ax_"):
+                    self.resolve(qid, d)
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
                 # that app's elements and nothing else (PROTOCOL.md).
@@ -982,7 +991,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, decider=decider))
         return self.describe(t)
 
     async def fresh(self):
@@ -1003,7 +1012,7 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, decider=None):
         candidate = None
         try:
             await self.publish_tasks()
@@ -1020,7 +1029,7 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            b = self.planning = self.brain(planning=True)
+                            b = self.planning = self.brain(decider=decider, planning=True)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
@@ -1197,10 +1206,12 @@ class Session:
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
-        if self.live is not None or self.guard_tripped():
+        if self.live is not None or self._live_starting or self._closed or self.guard_tripped():
             return
+        self._live_starting = True
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
+            self._live_starting = False
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
         # The app that started the brain sends the user's Live choice; any
@@ -1209,10 +1220,12 @@ class Session:
             try:
                 spec = egress.check("live provider", provider, cfg)
             except ValueError as exc:
+                self._live_starting = False
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+            self._live_starting = False
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             await self.emit(
@@ -1223,6 +1236,7 @@ class Session:
             )
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
+        agent = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
             grounder = None
@@ -1242,12 +1256,21 @@ class Session:
             # redact() scrubs URL credentials and the proxy passwords in use.
             reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
             print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
-            if backend is not None:
+            if agent is not None:
+                with suppress(Exception):
+                    await agent.close()
+            elif backend is not None:
                 with suppress(Exception):  # keep the original startup error
                     await backend.close()
             name = backend.name if backend is not None else spec
             await self.emit("live.state", on=False, provider=redact(name), error=reason)
             raise LiveStartError(reason) from None
+        finally:
+            self._live_starting = False
+        if self._closed or self.guard_tripped():
+            with suppress(Exception):
+                await agent.close()
+            return
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False
@@ -1280,7 +1303,30 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
-        return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+        raw = reply.get("elements")
+        if not isinstance(raw, list):
+            return []
+        frame = self.ax_frame if isinstance(self.ax_frame, list) and len(self.ax_frame) == 2 else None
+        fw, fh = (
+            (frame[0], frame[1])
+            if frame and all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in frame)
+            else (None, None)
+        )
+        out = []
+        for e in raw:
+            if not isinstance(e, dict):
+                continue
+            box = [e.get(k) for k in ("x", "y", "w", "h")]
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box):
+                continue
+            x, y, w, h = box
+            if w <= 0 or h <= 0:
+                continue
+            if self.private_capture and fw is not None and fh is not None:
+                if not (0 <= x + w / 2 < fw and 0 <= y + h / 2 < fh):
+                    continue
+            out.append(e)
+        return out
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard
@@ -1293,9 +1339,12 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
-        await self.live_stop()
-        await self.stop(False)
+        try:
+            self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+            await self.live_stop()
+            await self.stop(False)
+        except Exception as exc:
+            self.last_error = f"guard stop: {type(exc).__name__}: {exc}"[:300]
 
     @contextmanager
     def live_turn(self):
@@ -1328,6 +1377,7 @@ class Session:
         click is in flight: both share `cmd_id`, the first acknowledgement is
         dropped, and the model retries an action that already ran.
         """
+        outer = not (self.acting and self.acting_owner is asyncio.current_task())
         with self.live_turn() as held:
             if not held:
                 return ["busy: another action is running (task stop to cancel it)"]
@@ -1338,7 +1388,10 @@ class Session:
             try:
                 return await self.brain().raw(lines)
             finally:
-                await self.label("Listening")
+                # Only flip back to Listening on the outermost batch exit;
+                # mid-batch Listening clears self.held and drops client holds.
+                if outer and not self.stopping and not self.guard_tripped() and self.status != "Paused":
+                    await self.label("Listening")
 
     async def insert_answer(self, text):
         """Type an answer Freefall gave into the focused field: one `type`
@@ -1413,6 +1466,7 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        self._closed = True
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
@@ -1420,6 +1474,10 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            for t in list(self._guard_tasks):
+                t.cancel()
+            if self._guard_tasks:
+                await asyncio.gather(*list(self._guard_tasks), return_exceptions=True)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
@@ -1502,10 +1560,14 @@ class Session:
                     return await self.job
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
+                        self.job.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await self.job
                         raise
                     raise ValueError("interrupted") from None
                 finally:
-                    await self.label("Listening")
+                    if not self.stopping and not self.guard_tripped() and self.status != "Paused":
+                        await self.label("Listening")
             case "decide":
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task

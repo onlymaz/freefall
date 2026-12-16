@@ -185,7 +185,10 @@ _REMOTE_SCRIPT = (
     rf"|{_INTERP_RUNS}"
 )
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r"
+    r"|rm\s+(?:-[a-z]*r[a-z]*|--recursive)\s++(?:-[a-z]*f[a-z]*|--force)\b"
+    r"|rm\s+(?:-[a-z]*f[a-z]*|--force)\s++(?:-[a-z]*r[a-z]*|--recursive)\b"
+    r"|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
@@ -233,7 +236,7 @@ WINDOWS_DENY_TEXT = re.compile(
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+          | (?:powershell|pwsh)(?:\.exe)?\s++(?:-(?!(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\b)\w++(?:\s++(?!-)[^\s;&|\r\n]++)?\s++)*+-(?:e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)\s
         )
       | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
@@ -276,9 +279,9 @@ _FREEFALL_AGENT = re.compile(
     rf"""(?:\A|(?<=[\s;&|(`'"{_BREAKS}]))
         (?:
             (?:[\w.~:%$-]*[\\/])*(?:python[\d.]*|py)(?:\.exe)?['"]?(?:\s+-[\w.]+)*
-            \s+-m\s+(?:freefall|freefall)(?:\.cli)?
+            \s+-m\s+freefall(?:\.cli)?
           | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
-            (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)(?:freefall|freefall)(?:-client)?(?:\.exe)?['"]?
+            (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)freefall(?:-client)?(?:\.exe)?['"]?
         )
         \s+(?:run|serve|connect|mcp)\b""",
     re.I | re.X,
@@ -296,13 +299,36 @@ _CHECKS_OFF = re.compile(
 )
 
 
+_WRAP_PREFIX = frozenset({"env", "nohup", "exec", "command", "time"})
+
+
+def _skip_cmd_prefixes(text: str, pos: int) -> int:
+    """Walk back over VAR=VAL assignments and shell wrappers (env/nohup/exec)."""
+    while pos > 0:
+        end = pos
+        while end > 0 and (text[end - 1] in _COMMAND_LEAD or (text[end - 1].isspace() and text[end - 1] not in LINE_BREAKS)):
+            end -= 1
+        start = end
+        while start > 0 and not text[start - 1].isspace() and text[start - 1] not in ";&|`(":
+            start -= 1
+        tok = text[start:end]
+        if not tok:
+            break
+        base = tok.rsplit("/", 1)[-1].lower()
+        if base in _WRAP_PREFIX or (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) is not None) or tok.startswith("-"):
+            pos = start
+            continue
+        break
+    return pos
+
+
 def at_command_position(text: str, start: int) -> bool:
     """Whether a shell starts a new command at text[start]: the start of the
     text or of a line (any of LINE_BREAKS: each types as Return), or after
     ; & | $(, also opening a subshell or backtick substitution there.
     Mid-sentence Markdown code and prose are not. Linear: one step back per
     skipped character (a regex search here grew with the square of the input)."""
-    j = start
+    j = _skip_cmd_prefixes(text, start)
     while j > 0 and (text[j - 1] in _COMMAND_LEAD or text[j - 1].isspace()):
         j -= 1
     if j == 0 or text[j - 1] in ";&|" or text[j - 1] in LINE_BREAKS:
@@ -400,8 +426,8 @@ def normalize_for_deny(text: str) -> str:
     # escape that decodes to anything else ($'\x0a', $'\x3b') is "_".
     out = _ANSI_C.sub(_ansi_c_body, out)
     out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
-    # The shell drops a backslash before a letter or digit: s\udo runs sudo.
-    return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
+    # The shell drops a backslash before a letter, digit or dash: s\udo runs sudo, -\-yes-live runs --yes-live.
+    return re.sub(r"\\(?=[A-Za-z0-9-])", "", out)
 
 
 # Move to Trash, Empty Trash, delete immediately: deleting files.

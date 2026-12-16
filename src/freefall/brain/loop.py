@@ -892,17 +892,25 @@ class Brain:
         release that let go of a held mouse button (those run after a stop)."""
         return (self.killswitch.stopped or self.interrupted.is_set()) and not self._releasing
 
-    def _skip_stopped(self, cmd: Command, timing: ActionTiming, held: set[str] | None = None) -> None:
+    def _skip_stopped(
+        self,
+        cmd: Command,
+        timing: ActionTiming,
+        held: set[str] | None = None,
+        line_state: tuple[str, bool] | None = None,
+    ) -> None:
         """The run stopped while this line waited for the gate (the decider,
         or the user's answer): it is not sent. Not a failure or a denial, so
-        an interrupt stays an interrupt and does not become a stop. `held` is
-        the gate's held keys before this line's finalize."""
+        an interrupt stays an interrupt and does not become a stop. `held` and
+        `line_state` are the gate's held keys and typed line before finalize."""
         timing.dispatched_t = self.clock.now()
         timing.extra["skipped"] = "interrupted"
         if held is not None and held != self.gate.held:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
+        if line_state is not None:
+            self.gate.line.text, self.gate.line.overflow = line_state
         if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
@@ -1196,6 +1204,7 @@ class Brain:
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
+        line_state = (self.gate.line.text, self.gate.line.overflow)
         if mouse and cmd.verb == "hold" and hold_at is None:
             # With no known point, a refused release could not move back to
             # where the button went down: refuse the hold instead.
@@ -1235,7 +1244,7 @@ class Brain:
         if self._stopping():
             # Stopped while the gate ran (a decider call, a confirmation):
             # a stopped run sends nothing more.
-            self._skip_stopped(cmd, timing, held)
+            self._skip_stopped(cmd, timing, held, line_state)
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
@@ -1247,7 +1256,7 @@ class Brain:
                 replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
             )
         if res.error == STOPPED_BEFORE_SEND:
-            self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
+            self._skip_stopped(cmd, timing, held, line_state)  # the sink saw the stop before it posted
             return
         if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
             # The fast path assumed AX focus. The field refused it, and the
@@ -1256,6 +1265,7 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
+            self.gate.line.text, self.gate.line.overflow = line_state
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
@@ -1264,22 +1274,25 @@ class Brain:
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
             if verdict.action == "deny":
+                self.gate.line.text, self.gate.line.overflow = line_state
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
-                self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
+                self._skip_stopped(cmd, timing, held, line_state)  # stopped during the re-check: no re-send
                 return
             elif refocus_error := await self._refocus(cmd):  # the re-check may have asked
                 res = ExecResult(cmd, error=refocus_error)
             elif self._stopping():
-                self._skip_stopped(cmd, timing, held)
+                self._skip_stopped(cmd, timing, held, line_state)
                 return
             elif refocus_error := await self._still_in_front(cmd):
                 res = ExecResult(cmd, error=refocus_error)
             else:
                 res = await self.executor.execute(cmd, frame)
                 if res.error == STOPPED_BEFORE_SEND:
-                    self._skip_stopped(cmd, timing, held)
+                    self._skip_stopped(cmd, timing, held, line_state)
                     return
+        if res.error is not None:
+            self.gate.line.text, self.gate.line.overflow = line_state
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -1699,6 +1712,7 @@ class Brain:
         finally:
             if replan_task:
                 replan_task.cancel()
+                await asyncio.gather(replan_task, return_exceptions=True)
             aclose = getattr(stream, "aclose", None)
             if stopped and aclose:
                 try:
@@ -1858,7 +1872,9 @@ class Brain:
             return False
         if not rect:
             return True
-        if len(rect) != 4:
+        if len(rect) != 4 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in rect):
+            return False
+        if rect[2] < 0 or rect[3] < 0:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 

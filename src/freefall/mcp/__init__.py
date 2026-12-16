@@ -56,11 +56,12 @@ class Decision(BaseModel):
 class Bridge:
     def __init__(self):
         self.local = None
+        self._local_inflight = 0
 
     async def close(self):
-        if self.local:
-            await self.local.close()
-            self.local = None
+        if self.local and self._local_inflight == 0:
+            local, self.local = self.local, None
+            await local.close()
 
     @staticmethod
     async def _open_windows(path):
@@ -94,11 +95,19 @@ class Bridge:
             if token is not None:
                 request["token"] = token
             try:
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
+                async with asyncio.timeout(30):
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    await writer.drain()
+                    line = await reader.readline()
+                if not line:
+                    raise ValueError("brain closed the control connection")
+                response = json.loads(line)
             finally:
                 writer.close()
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
             if token is not None and response.get("error") == "unauthorized":
                 response = {}  # endpoint file from an older run: use the local session
             if "error" in response:
@@ -108,7 +117,11 @@ class Bridge:
                 return response["value"]
         if not self.local:
             self.local = Session(load_config())
-        return await self.local.call(op, **args)
+        self._local_inflight += 1
+        try:
+            return await self.local.call(op, **args)
+        finally:
+            self._local_inflight -= 1
 
 
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
@@ -174,8 +187,9 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        from ..commands import quote
+
+        return await bridge.call("act", lines=[f"point {quote(instruction)}"])
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:

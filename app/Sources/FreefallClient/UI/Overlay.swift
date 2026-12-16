@@ -105,7 +105,11 @@ struct OverlayRootView: View {
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(PillFrameKey.self) { r in
-            model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            if !r.isNull {
+                model.pillRect = r.offsetBy(dx: origin.x, dy: origin.y)
+            } else if model.confirm == nil {
+                model.pillRect = nil
+            }
         }
         .accessibilityHidden(model.confirm == nil)
     }

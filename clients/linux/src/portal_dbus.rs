@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::Connection;
@@ -367,7 +367,16 @@ impl Capture for PortalCapture {
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        let bounds = self.bounds().ok_or("unknown stream size")?;
+        let raw_bounds = self
+            .session
+            .stream
+            .bounds(Some([f.width, f.height]))
+            .ok_or("unknown stream size")?;
+        let bounds = if self.target.is_some() {
+            [0.0, 0.0, raw_bounds[2], raw_bounds[3]]
+        } else {
+            raw_bounds
+        };
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,
@@ -406,11 +415,58 @@ impl Capture for PortalCapture {
 /// compositor's dialog).
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    held: Held,
+    last_origin: [i32; 2],
 }
 
 impl RemoteInput {
     pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+        RemoteInput {
+            session,
+            held: Held::default(),
+            last_origin: [0, 0],
+        }
+    }
+
+    fn send_ops(&mut self, events: &[PlannedEvent], origin: [i32; 2]) -> Result<(), String> {
+        let s = &self.session;
+        let handle = ObjectPath::from(&s.handle);
+        for ev in events {
+            for op in input::ops(std::slice::from_ref(ev))? {
+                match op {
+                    Op::Motion { x, y } => s.notify(
+                        "NotifyPointerMotionAbsolute",
+                        &(
+                            &handle,
+                            Options::new(),
+                            s.stream.node,
+                            x - origin[0] as f64,
+                            y - origin[1] as f64,
+                        ),
+                    )?,
+                    Op::Button { button, press } => s.notify(
+                        "NotifyPointerButton",
+                        &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
+                    )?,
+                    Op::Scroll { x_button, count } => {
+                        let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+                        let steps = if x_button == 4 || x_button == 6 {
+                            -(count as i32)
+                        } else {
+                            count as i32
+                        };
+                        s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?;
+                    }
+                    Op::Key { keysym, press } => s.notify(
+                        "NotifyKeyboardKeysym",
+                        &(&handle, Options::new(), keysym as i32, press as u32),
+                    )?,
+                    Op::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+                }
+            }
+            self.held.apply(ev);
+        }
+        Ok(())
     }
 }
 
@@ -428,42 +484,40 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let s = &self.session;
-        let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
-            }
+        // Private window streams have origin (0, 0), matching PortalCapture::bounds.
+        let origin = if target.is_some() {
+            [0, 0]
+        } else {
+            self.session.stream.position.unwrap_or([0, 0])
+        };
+        self.last_origin = origin;
+        if let Err(err) = self.send_ops(events, origin) {
+            let _ = self.let_go();
+            return Err(err);
         }
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.release_events();
+        let res = self.send_ops(&events, self.last_origin);
+        self.held.clear();
+        res?;
+        Ok(names)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.let_go_events();
+        let res = self.send_ops(&events, self.last_origin);
+        self.held.clear();
+        res?;
+        Ok(names)
     }
 }
 

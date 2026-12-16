@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+from contextlib import suppress
 import json
 import os
 import re
@@ -357,7 +358,7 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
         raise ProviderError(MCP_LIST_FAILED)
     argv = [codex, "app-server", *flags, "-c", 'web_search="disabled"']
     for name in names:  # every server, also those already off: the override is what we can prove
-        if not _BARE_KEY.match(name):
+        if not _BARE_KEY.fullmatch(name):
             raise ProviderError(
                 f"cannot turn off the Codex MCP server {name!r} for Freefall; rename or disable "
                 "it in ~/.codex/config.toml"
@@ -464,8 +465,11 @@ class ProcessTransport(Transport):
 
     async def _drain_stderr(self) -> None:
         assert self.proc and self.proc.stderr
-        while line := await self.proc.stderr.readline():
-            self._err.append(line.decode("utf-8", "replace").rstrip())
+        try:
+            while line := await self.proc.stderr.readline():
+                self._err.append(line.decode("utf-8", "replace").rstrip())
+        except ValueError:
+            self._err.append("(stderr line exceeded buffer limit)")
 
     def stderr_tail(self) -> str:
         return " | ".join(list(self._err)[-3:])[-400:]
@@ -514,6 +518,8 @@ class ProcessTransport(Transport):
         _LIVE_PIDS.discard(p.pid)
         if self._err_task:
             self._err_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._err_task
 
 
 # ------------------------------------------------------------------ JSON-RPC client
@@ -556,7 +562,8 @@ class CodexClient:
                     elif "id" in msg:  # a server request for no thread we run: refuse it
                         await self._refuse(msg)
                 elif "id" in msg:
-                    fut = self._pending.pop(msg["id"], None)
+                    rid = msg["id"]
+                    fut = self._pending.pop(rid, None) if isinstance(rid, (str, int)) else None
                     if fut and not fut.done():
                         fut.set_result(msg)
         except ProviderError:

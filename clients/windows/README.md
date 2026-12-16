@@ -94,10 +94,9 @@ twice into a stop while ignoring the agent's own tagged Esc.
 
 ## What has never run on real Windows
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
+Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` are
+cross-checked with `make check-windows` and exercised on `windows-latest` in
+CI. Real interactive desktop runs are still the test of: capture (monitor and per-window, the
 first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
 request and pattern calls, posted background messages, SendInput, the hooks,
 the fixture's element numbering, and the MSI. The OS-neutral modules listed

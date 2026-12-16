@@ -331,13 +331,17 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                // Only the bound target's elements; without one, or once stopped/tripped, nothing.
+                let (elements, frame) = if self.stopped || self.guard.tripped().is_some() {
+                    (Vec::new(), None)
+                } else {
+                    match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                        (Some(target), Some(m)) => {
+                            let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                            (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        }
+                        _ => (Vec::new(), None),
                     }
-                    _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {
                     CaptureScope::Private { name, .. } => Some(name.clone()),
@@ -529,6 +533,9 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        if self.stopped || self.guard.tripped().is_some() {
+            return Err("stopped_before_send".into());
+        }
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {

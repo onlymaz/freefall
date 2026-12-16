@@ -9,12 +9,13 @@ import json
 import os
 import sys
 import time
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from pathlib import Path
 from typing import TextIO
 
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
+from .redact import error_text
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -198,7 +199,7 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
             return False, "FAIL no text returned within the 20-token ping limit"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        return False, f"FAIL {error_text(exc, limit=160)}"
 
 
 def _is_loopback(url: str) -> bool:
@@ -911,7 +912,11 @@ async def _run_async(args, cfg: Config) -> int:
             monitor.stop()
         if voice_task:
             voice_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await voice_task
         await aclose_all()
+        tele.close()
+        tasks.close()
 
     if result.status == "unverified":
         out(
@@ -936,8 +941,6 @@ async def _run_async(args, cfg: Config) -> int:
         f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
     )
     print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
@@ -1179,6 +1182,9 @@ def cmd_bench(args) -> int:
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
+        return 2
+    if args.n <= 0:
+        print("--n must be positive", file=sys.stderr)
         return 2
     grabs, encs, sizes = [], [], []
     for _ in range(args.n):

@@ -81,12 +81,13 @@ impl Jpeg {
 
             let mut stat = STATSTG::default();
             stream.Stat(&mut stat, STATFLAG_NONAME).map_err(err("stat"))?;
-            let len = usize::try_from(stat.cbSize).map_err(|_| "jpeg: too large")?;
+            let len_u32 = u32::try_from(stat.cbSize).map_err(|_| "jpeg: too large")?;
+            let len = len_u32 as usize;
             stream.Seek(0, STREAM_SEEK_SET, None).map_err(err("seek"))?;
             let mut out = vec![0u8; len];
             let mut read = 0u32;
             stream
-                .Read(out.as_mut_ptr().cast(), len as u32, Some(&mut read))
+                .Read(out.as_mut_ptr().cast(), len_u32, Some(&mut read))
                 .ok()
                 .map_err(err("read"))?;
             out.truncate(read as usize);

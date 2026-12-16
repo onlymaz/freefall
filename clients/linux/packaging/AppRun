@@ -32,7 +32,14 @@ if listening; then
 fi
 ( brain ) &
 BRAIN=$!
-trap 'kill "$BRAIN" 2>/dev/null || true' EXIT INT TERM
+CLIENT_PID=""
+cleanup() {
+  [ -n "$CLIENT_PID" ] && kill "$CLIENT_PID" 2>/dev/null || true
+  kill "$BRAIN" 2>/dev/null || true
+}
+trap 'cleanup' EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 i=0
 until listening; do
   i=$((i + 1))
@@ -42,4 +49,6 @@ until listening; do
   fi
   sleep 0.1
 done
-"$CLIENT" "$@"
+"$CLIENT" "$@" &
+CLIENT_PID=$!
+wait "$CLIENT_PID"

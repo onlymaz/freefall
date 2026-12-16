@@ -34,7 +34,7 @@ fetch() { # spec -> prints the verified local path
   IFS='|' read -r name url sum <<<"$1"
   mkdir -p "$CACHE"
   if [ ! -f "$CACHE/$name" ]; then
-    curl --fail --location --proto '=https' --silent --show-error -o "$CACHE/$name.part" "$url"
+    curl --fail --location --proto '=https' --proto-redir '=https' --silent --show-error -o "$CACHE/$name.part" "$url"
     mv "$CACHE/$name.part" "$CACHE/$name"
   fi
   if ! echo "$sum  $CACHE/$name" | sha256sum --check --status; then
@@ -68,8 +68,12 @@ echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/
 
 echo "4/6 brain and its pinned dependencies (wheels only)"
-"$APPDIR/python/bin/python3" -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile \
-  --only-binary ':all:' --no-binary freefall "$ROOT"
+env -u PIP_INDEX_URL -u PIP_EXTRA_INDEX_URL -u PIP_TRUSTED_HOST -u PIP_FIND_LINKS -u PIP_CONFIG_FILE \
+  PIP_CONFIG_FILE=/dev/null \
+  "$APPDIR/python/bin/python3" -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile \
+  --index-url https://pypi.org/simple --only-binary ':all:' --no-binary freefall "$ROOT"
+"$APPDIR/python/bin/python3" -I -m pip check
+"$APPDIR/python/bin/python3" -I -c "import freefall.cli, freefall.server"
 # No microphone package, no tests, no caches in the image.
 find "$APPDIR/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 # pip records where a local project came from (direct_url.json holds the

@@ -136,14 +136,6 @@ struct Paint {
     painted: bool,
 }
 
-fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
-    let x1 = a[0].min(b[0]);
-    let y1 = a[1].min(b[1]);
-    let x2 = (a[0] + a[2]).max(b[0] + b[2]);
-    let y2 = (a[1] + a[3]).max(b[1] + b[3]);
-    [x1, y1, x2 - x1, y2 - y1]
-}
-
 fn contains(outer: [i32; 4], inner: [i32; 4]) -> bool {
     outer[0] <= inner[0]
         && outer[1] <= inner[1]
@@ -192,11 +184,12 @@ impl PaintTracker {
     }
 
     /// DamageNotify with `area` relative to the frame.
+    /// Only a single rect covering `p.client` marks it painted: unioning small
+    /// disjoint updates into one bounding box would expose un-repainted pixels.
     pub fn on_damage(&mut self, frame: u32, area: [i32; 4]) {
         if let Some(p) = self.frames.get_mut(&frame) {
-            let covered = p.covered.map_or(area, |c| union(c, area));
-            p.covered = Some(covered);
-            if contains(covered, p.client) {
+            if contains(area, p.client) {
+                p.covered = Some(area);
                 p.painted = true;
             }
         }

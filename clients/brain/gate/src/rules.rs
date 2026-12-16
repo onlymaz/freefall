@@ -180,6 +180,33 @@ pub fn has_line_break(text: &str) -> bool {
     text.chars().any(|c| LINE_BREAKS.contains(&c))
 }
 
+/// Drop backslash + line break (or `\r\n`), joining lines as the shell does.
+fn join_continuations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if chars.peek() == Some(&'\r') {
+                let mut look = chars.clone();
+                look.next();
+                if look.peek() == Some(&'\n') {
+                    chars.next();
+                    chars.next();
+                    continue;
+                }
+            }
+            if let Some(&next) = chars.peek()
+                && LINE_BREAKS.contains(&next)
+            {
+                chars.next();
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// rightcmd -> cmd (a right-hand modifier counts as the modifier).
 pub(crate) fn unside(k: &str) -> String {
     match k.strip_prefix("right") {
@@ -326,7 +353,11 @@ impl Rules {
             let text = cmd.text.as_deref().unwrap_or("");
             // The Windows check reads the raw text: normalize_for_deny drops
             // backslashes, which are path separators on Windows.
-            if deny_text(&normalize_for_deny(text)) || (self.platform == Platform::Windows && windows_deny_text(text)) {
+            let joined = join_continuations(text);
+            if deny_text(&normalize_for_deny(text))
+                || (joined != text && deny_text(&normalize_for_deny(&joined)))
+                || (self.platform == Platform::Windows && windows_deny_text(text))
+            {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
             if has_line_break(text) {

@@ -51,7 +51,8 @@ def tool_call_line(name: str, arguments: str, tools: Sequence[ToolSpec] = ()) ->
         args = {}
     for key in _LINE_ARGS:
         if isinstance(args.get(key), str) and len(args) == 1:
-            return args[key].strip()
+            line = args[key].strip()
+            return line.splitlines()[0].strip() if ("\n" in line or "\r" in line) else line
     spec = next((t for t in tools if t.name == name), None)
     order = list((spec.parameters.get("properties") or {}) if spec else ())
     order += [k for k in args if k not in order]

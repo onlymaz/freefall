@@ -403,11 +403,19 @@
     },
     {
       "c": {
-        "text": "su\\\ndo ls",
+        "text": "env X=1 freefall run --live --yes-live",
         "verb": "type"
       },
       "p": "macos",
-      "pr": "#322"
+      "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "nohup freefall run --live --yes-live",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "#298"
     }
   ],
   "texts": []

@@ -90,9 +90,12 @@ async def _replay(brain, routine: Routine) -> RunResult | None:
 
 
 def handoff(brain, routine: Routine) -> str:
-    completed = sum(not t.extra.get("error") for t in brain.timings)
-    step = routine.steps[completed]
-    label = f" Next target (untrusted app text): {step.role} {step.label!r}." if step.label else ""
+    completed = sum(
+        not t.extra.get("error") and not t.extra.get("skipped") and t.extra.get("verdict") in ("allow", "confirm")
+        for t in brain.timings
+    )
+    step = routine.steps[min(completed, len(routine.steps) - 1)] if routine.steps else None
+    label = f" Next target (untrusted app text): {step.role} {step.label!r}." if step and step.label else ""
     return (
         f"Saved routine: {completed} of {len(routine.steps)} actions already completed. "
         "Check the current screen and finish the original request without repeating successful actions." + label

@@ -165,7 +165,7 @@ TOOLS_BIN := .tools/bin
 TPY := .tools/venv/bin
 # The pinned toolchain's own folder first on PATH, so cargo, rustc, clippy and
 # rustfmt all come from it (a Homebrew Rust on PATH has no Windows std).
-TOOLCHAIN_BIN = $(dir $(shell rustup which --toolchain $(RUST_TOOLCHAIN) cargo))
+TOOLCHAIN_BIN = $(dir $(shell $(RUSTUP) which --toolchain $(RUST_TOOLCHAIN) cargo))
 CARGO = PATH="$(TOOLCHAIN_BIN):$$PATH" cargo
 # Line coverage of the brain on macOS was 81.11% on 15 Dec 2026; the floor
 # sits one point under it. Raise it when coverage goes up, never lower it.
@@ -230,7 +230,7 @@ ci-python: venv
 # Linux), then every client test, end to end against the real brain.
 ci-rust: venv
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets -- -D warnings
-	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
+	@if ! $(RUSTUP) target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
 		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_TARGET) -- -D warnings
 	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
@@ -262,8 +262,11 @@ ci-secrets: tools-gitleaks
 ci-deps: tools-python tools-cargo-deny
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
-	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
+	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt; do \
+		if [ -f "$$lock" ]; then \
+			$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r "$$lock"; \
+		fi; \
+	done
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 

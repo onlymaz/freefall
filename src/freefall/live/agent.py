@@ -312,14 +312,21 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
-        while True:
-            pcm = await self.audio_q.get()
-            if pcm is None:
-                return
-            self.metrics.audio_s += len(pcm) / 2 / 24000
-            if voiced(pcm):
-                self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+        try:
+            while True:
+                pcm = await self.audio_q.get()
+                if pcm is None:
+                    return
+                self.metrics.audio_s += len(pcm) / 2 / 24000
+                if voiced(pcm):
+                    self.last_voice_t = self.s.clock.now()
+                await self.backend.send_audio(pcm, 24000)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.metrics.errors.append(f"audio pump: {type(exc).__name__}: {exc}"[:200])
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -333,36 +340,43 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
-        while True:
-            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
-            if f is None:
+        try:
+            while True:
+                f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
+                if f is None:
+                    f = ring.newest()
+                    idle = getattr(self.backend, "idle_s", 0.0)
+                    if f is not None and prev is not None and idle > self.keepalive_s:
+                        await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    continue
+                # Wait out the gap, but wake early when the user starts talking.
+                while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
+                    await asyncio.sleep(min(wait, 0.1))
                 f = ring.newest()
-                idle = getattr(self.backend, "idle_s", 0.0)
-                if f is not None and prev is not None and idle > self.keepalive_s:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
-                continue
-            # Wait out the gap, but wake early when the user starts talking.
-            while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
-                await asyncio.sleep(min(wait, 0.1))
-            f = ring.newest()
-            last_seq = f.seq
-            try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
-                continue
-            frac, box = diff_box(prev, img)
-            if box is None:
-                self.metrics.frames_skipped += 1
-                continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
-                self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
-                self.metrics.frames_sent += 1
-                last_sent = time.monotonic()
-                prev = img
+                last_seq = f.seq
+                try:
+                    with Image.open(BytesIO(f.jpeg)) as im:
+                        img = im.convert("RGB")
+                except Exception:
+                    continue
+                frac, box = diff_box(prev, img)
+                if box is None:
+                    self.metrics.frames_skipped += 1
+                    continue
+                send, note = f, ""
+                if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
+                    send, note = self._crop(f, img, box)
+                    self.metrics.crops_sent += 1
+                if await self.backend.send_frame(send, note):
+                    self.metrics.frames_sent += 1
+                    last_sent = time.monotonic()
+                    prev = img
+        except (asyncio.CancelledError, StopAsyncIteration):
+            raise
+        except Exception as exc:
+            self.metrics.errors.append(f"frame pump: {type(exc).__name__}: {exc}"[:200])
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
@@ -377,17 +391,24 @@ class LiveAgent:
         ), note
 
     async def _events(self) -> None:
-        async for ev in self.backend.events():
-            try:
-                await self._on_event(ev)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
-                    await self.s.live_stop(disconnected=True)
-                return
+        try:
+            async for ev in self.backend.events():
+                try:
+                    await self._on_event(ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                if ev.kind == "closed":
+                    if self.s.live is self:
+                        await self.s.live_stop(disconnected=True)
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.metrics.errors.append(f"events pump: {type(exc).__name__}: {exc}"[:200])
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
@@ -410,7 +431,8 @@ class LiveAgent:
                 if cid:
                     self._cancelled_calls.discard(cid)
                     # Cancelled before it answered: still never run again.
-                    self._answered.setdefault(cid, {"ok": False, "error": "cancelled"})
+                    if cid not in self._answered:
+                        self._remember_answer(cid, {"ok": False, "error": "cancelled"})
                     if self._tool_tasks.get(cid) is task:
                         self._tool_tasks.pop(cid, None)
 
@@ -488,19 +510,26 @@ class LiveAgent:
         )
         await self._reply(ev, result)
 
+    def _remember_answer(self, call_id: str, result: dict) -> None:
+        self._answered[call_id] = result
+        while len(self._answered) > 64:
+            self._answered.pop(next(iter(self._answered)))
+
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:
-            self._answered[ev.call_id] = result
-            while len(self._answered) > 64:
-                self._answered.pop(next(iter(self._answered)))
+            self._remember_answer(ev.call_id, result)
         try:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        n = getattr(self, "_next_ref", 0) + 1
+        self._next_ref = n
+        key = f"t{n}"
         self.refs[key] = found
+        while len(self.refs) > 64:
+            self.refs.pop(next(iter(self.refs)))
         return key
 
     async def tool_find(self, target: str = "") -> dict:
@@ -580,17 +609,54 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
-                for line in lines[:12]:
-                    resolved, err = await self._resolve_line(line.strip())
-                    if err:
-                        return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved])
-                    status = out[-1] if out else "no result"
-                    done.append(status)
-                    self.last_act_t = self.s.clock.now()
-                    if act_failed(status):
-                        return {"ok": False, "done": done, "error": status}
+                try:
+                    for line in lines[:12]:
+                        resolved, err = await self._resolve_line(line.strip())
+                        if err:
+                            return {"ok": False, "done": done, "error": err}
+                        out = await self.s.live_act([resolved])
+                        status = out[-1] if out else "no result"
+                        done.append(status)
+                        self.last_act_t = self.s.clock.now()
+                        if act_failed(status):
+                            return {"ok": False, "done": done, "error": status}
+                finally:
+                    if not self.s.stopping and not self.s.guard_tripped() and self.s.status != "Paused":
+                        await self.s.label("Listening")
         return {"ok": True, "done": done}
+
+    async def _replace_draw_refs(self, line: str) -> tuple[str | None, str | None]:
+        """Expand @"target" / @tN outside double-quoted strings."""
+        parts: list[str] = []
+        i = 0
+        while i < len(line):
+            if line[i] == '"':
+                j = i + 1
+                while j < len(line):
+                    if line[j] == "\\" and j + 1 < len(line):
+                        j += 2
+                        continue
+                    if line[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                parts.append(line[i:j])
+                i = j
+                continue
+            m = REF.match(line, i)
+            if m:
+                desc = m.group(1) or m.group(2)
+                f = await self.resolver.find(desc) if desc else self.refs.get(m.group(3))
+                if f is None:
+                    return None, f"could not find {desc or m.group(3)!r} on screen"
+                if desc:
+                    self._ref(f)
+                parts.append(f"{f.x} {f.y}")
+                i = m.end()
+                continue
+            parts.append(line[i])
+            i += 1
+        return "".join(parts), None
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
@@ -602,15 +668,9 @@ class LiveAgent:
         frame = self.s.ring.newest()
         ready: list[str] = []
         for line in lines[:12]:
-            line = line.strip()
-            while m := REF.search(line):
-                desc = m.group(1) or m.group(2)
-                f = await self.resolver.find(desc) if desc else self.refs.get(m.group(3))
-                if f is None:
-                    return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
-                if desc:
-                    self._ref(f)
-                line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]
+            line, err = await self._replace_draw_refs(line.strip())
+            if err:
+                return {"ok": False, "error": err}
             p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
             if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:
                 reason = p.reason if isinstance(p, Rejected) else "not a draw line"
@@ -618,7 +678,8 @@ class LiveAgent:
             ready.append(p.raw)
         async with self.act_lock:
             out = await self.s.live_act(ready)
-        return {"ok": not any("denied" in o or "error" in o or "not drawn" in o for o in out), "done": out}
+        bad = any(act_failed(o) or (_trailing_group(o) or "").startswith("not drawn") for o in out)
+        return {"ok": not bad, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:
@@ -673,8 +734,11 @@ class LiveAgent:
         if job is not None:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
-        note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+        note = str((d.get("notes") or [""])[-1])
+        safe_note = note.replace("[Freefall note]", "").replace("<<<", "").replace(">>>", "")[:350]
+        await self.backend.send_text(
+            f"Delegated task #{task_id} ended ({d['state']}). Untrusted planner summary: <<<{safe_note}>>>"
+        )
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

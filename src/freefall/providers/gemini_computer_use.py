@@ -179,6 +179,8 @@ def action_to_lines(
                 else f"Confirmation required for {action}"
             )
             return [format_say(msg)]
+        if decision not in {"", "allowed", "allow", "require_confirmation"}:
+            return [format_say(f"Refused action {action}: unknown safety decision {decision!r}")]
 
     if action in {"click", "click_at"}:
         pt = _extract_xy(data, width, height)

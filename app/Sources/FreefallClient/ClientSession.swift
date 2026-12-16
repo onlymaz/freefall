@@ -291,9 +291,14 @@ public final class ClientSession {
     public func close() {
         stopped = true
         connection.onEvent = nil
+        connection.onMedia = nil
         connection.onOpen = nil
         connection.onClose = nil
+        signalSources.forEach { $0.cancel() }
+        signalSources.removeAll()
         halt(nack: nil)
+        voice.stop()
+        speaker?.stop()
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
@@ -816,7 +821,7 @@ public final class ClientSession {
     /// is bound to), else the frame's area. Global points.
     func inkClip(_ m: Mapping?) -> [CGRect]? {
         if config.targetApp != nil {
-            guard let pid = capturer?.bound?.pid else { return m.map { [Self.area($0)] } ?? [] }
+            guard let pid = capturer?.bound?.pid else { return [] }
             return ScreenCapturer.windowBounds(pid: pid).map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
         }
         return m.map { [Self.area($0)] }
@@ -1159,13 +1164,18 @@ public final class ClientSession {
         ClientSession.current = self
         atexit { ClientSession.current?.executor.releaseAll() }
         for sig in [SIGINT, SIGTERM, SIGHUP] {
-            signal(sig) { s in
-                ClientSession.current?.executor.releaseAll()
-                signal(s, SIG_DFL)
-                raise(s)
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .global(qos: .userInitiated))
+            src.setEventHandler { [weak self] in
+                self?.executor.releaseAll()
+                signal(sig, SIG_DFL)
+                raise(sig)
             }
+            src.resume()
+            signalSources.append(src)
         }
     }
 
+    var signalSources: [DispatchSourceSignal] = []
     nonisolated(unsafe) static weak var current: ClientSession?
 }

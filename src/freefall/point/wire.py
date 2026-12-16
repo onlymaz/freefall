@@ -18,13 +18,19 @@ import msgpack
 
 PROTOCOL_VERSION = 106
 STATE_WIDTH = ROW_WIDTH = 5  # x, y (0..1 of the capture), left, right, scroll
-SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 STEP_STATUSES = {"none", "complete", "impossible"}
 MAX_ROWS = 64
 
 
 class WireError(ValueError):
     """The server sent something this client does not accept."""
+
+
+def _bound(value: float, name: str, lo: float, hi: float) -> float:
+    if not lo <= value <= hi:
+        raise WireError(f"{name} must be between {lo} and {hi}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -170,10 +176,10 @@ def decode(data: Any) -> tuple[str, Any]:
             images_per_request=_int(sched, "images_per_request", 1, 1000),
             image_stride=_int(sched, "image_stride", 1, 1000),
             image_on_every_capture=_field(sched, "image_on_every_capture", bool),
-            button_threshold=_num(play, "button_threshold"),
-            cursor_deadzone=_num(play, "cursor_deadzone"),
-            scroll_threshold=_num(play, "scroll_threshold"),
-            scroll_gain=_num(play, "scroll_gain"),
+            button_threshold=_bound(_num(play, "button_threshold"), "button_threshold", 0.0, 1.0),
+            cursor_deadzone=_bound(_num(play, "cursor_deadzone"), "cursor_deadzone", 0.0, 1.0),
+            scroll_threshold=_bound(_num(play, "scroll_threshold"), "scroll_threshold", 0.0, 100.0),
+            scroll_gain=_bound(_num(play, "scroll_gain"), "scroll_gain", 0.0, 100.0),
             combine=_field(combine, "name", str),
             model=model if isinstance(model, str) else None,
         )
@@ -206,7 +212,7 @@ def decode(data: Any) -> tuple[str, Any]:
             rows=tuple(parsed),
             first_frame_id=_int(raw, "first_frame_id"),
             read_frame_id=_int(raw, "read_frame_id"),
-            inference_ms=_num(raw, "inference_ms"),
+            inference_ms=_bound(_num(raw, "inference_ms"), "inference_ms", 0.0, 1e7),
             step_status=status,
         )
         if out.first_frame_id <= out.read_frame_id:

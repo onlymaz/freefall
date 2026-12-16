@@ -115,16 +115,22 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        "ollama",
+        "max_seconds",
+        "max_tokens",
+        "pointer_max_presses",
+        "pointer_max_seconds",
+        "dry_run",
     }
 )
 
 
-def _is_loopback(host: str | None) -> bool:
+def is_loopback_host(host: str | None, *, allow_localhost: bool = True) -> bool:
     if not host:
         return False
     # "[::1]" as written in a URL, "localhost." as a fully qualified name.
     name = host.strip("[]").lower().rstrip(".")
-    if name == "localhost":
+    if allow_localhost and name == "localhost":
         return True
     try:
         ip = ipaddress.ip_address(name)
@@ -134,6 +140,9 @@ def _is_loopback(host: str | None) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return ip.is_loopback
+
+
+_is_loopback = is_loopback_host
 
 
 def ws_proxy(url: str) -> bool | None:
@@ -362,6 +371,7 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
         if ok:
             value = float(value)
+            ok = math.isfinite(value)
     elif isinstance(current, str):
         expected, ok = "a string", isinstance(value, str)
     elif isinstance(current, list):

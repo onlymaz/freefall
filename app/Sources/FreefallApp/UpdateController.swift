@@ -172,7 +172,8 @@ final class UpdateController: NSObject {
         let dir = installer.updatesDir.path, current = self.current, app = appURL, installer = self.installer
         work.async { [weak self] in
             let outcome = r.download(current: current, to: dir) { done, total in
-                let pct = Int(done * 100 / max(total, 1))
+                let clamped = min(max(done, 0), max(total, 1))
+                let pct = Int(Double(clamped) * 100.0 / Double(max(total, 1)))
                 DispatchQueue.main.async {
                     guard let self, case .downloading(let o2, let old) = self.phase, old != pct else { return }
                     self.phase = .downloading(o2, percent: pct)
@@ -186,11 +187,20 @@ final class UpdateController: NSObject {
                 }
                 return
             }
+            let dlURL = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            let baseDir = installer.updatesDir.resolvingSymlinksInPath()
+            guard dlURL.path.hasPrefix(baseDir.path + "/") else {
+                DispatchQueue.main.async {
+                    self?.phase = .idle
+                    self?.fail(UpdateCheck.unreadable, releases: o.releasesURL)
+                }
+                return
+            }
             let staged: Result<UpdateInstaller.Staged, Error> = Result {
-                try installer.stage(dmg: URL(fileURLWithPath: path), runningApp: app, expectedVersion: got.version,
+                try installer.stage(dmg: dlURL, runningApp: app, expectedVersion: got.version,
                                     manifestTeamID: got.asset.teamID)
             }
-            try? FileManager.default.removeItem(atPath: path)  // the DMG is not needed once staged
+            try? FileManager.default.removeItem(at: dlURL)  // the DMG is not needed once staged
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch staged {

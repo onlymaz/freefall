@@ -78,10 +78,10 @@ class OpenAIRealtimeBackend:
         self._seq = 0
         self.frames_sent = 0
         self.reconnects = 0
-        self._last_audio = 0
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        base = self.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        return base + "/realtime?" + urlencode({"model": self.model})
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
@@ -109,16 +109,35 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        import os
+        from urllib.parse import urlparse
+
+        from ..config import is_loopback_host
+
         url = self.url()
+        parsed = urlparse(url)
+        if (
+            parsed.scheme == "ws"
+            and not is_loopback_host(parsed.hostname)
+            and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1"
+        ):
+            raise ProviderError(
+                f"refusing cleartext ws:// to {parsed.hostname!r}; use wss:// or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
+            )
+        ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
         self._cm = connect(
             url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            ssl=ssl_ctx,
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
             proxy=ws_proxy(url),
         )
         self._ws = await self._cm.__aenter__()
-        await self._send(self.session_update(system, tools))
+        try:
+            await self._send(self.session_update(system, tools))
+        except BaseException:
+            await self.close()
+            raise
         self._images.clear()
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
@@ -188,16 +207,30 @@ class OpenAIRealtimeBackend:
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
             try:
-                ev = json.loads(await self._ws.recv())
+                raw = await self._ws.recv()
+                ev = json.loads(raw)
+                if not isinstance(ev, dict):
+                    raise ValueError("non-object event")
             except ConnectionClosed as exc:
                 yield LiveEvent("error", text=f"closed ({exc.code})")
+                yield LiveEvent("closed")
+                return
+            except (ValueError, TypeError) as exc:
+                yield LiveEvent("error", text=f"bad realtime event: {exc}")
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
             if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+                delta = ev.get("delta", "")
+                try:
+                    audio = base64.b64decode(delta) if isinstance(delta, str) else b""
+                except ValueError:
+                    yield LiveEvent("error", text="invalid base64 audio")
+                    continue
+                if audio:
+                    yield LiveEvent("audio_out", audio=audio)
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":

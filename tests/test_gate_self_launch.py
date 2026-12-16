@@ -50,6 +50,8 @@ DENY = [
     "```\nfreefall run --live --yes-live\n```",
     "    freefall run --live --yes-live",
     "x=$(freefall run --live --yes-live --text hi)",
+    "nohup freefall run --live --yes-live",
+    "env X=1 freefall run --live --yes-live",
 ]
 
 CONFIRM = [
@@ -66,9 +68,7 @@ CONFIRM = [
     "To try it, type freefall run --live --yes-live in a terminal",
     "The model typed `freefall run --live --yes-live` into a terminal",
     "(see freefall run --live --yes-live)",
-    # Wrapped forms ask rather than being refused (docs/safety.md).
-    "nohup freefall run --live --yes-live",
-    "env X=1 freefall run --live --yes-live",
+    # Other wrapped forms still ask rather than being refused (docs/safety.md).
     "pipx run --spec freefall freefall run --live --yes-live",
     'bash -c "freefall run --live --yes-live"',
 ]

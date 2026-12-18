@@ -1515,7 +1515,9 @@ class Session:
                     ax = self.ax_query if "ax.query" in self.capabilities else None
                     decider = get_decider(cfg.decider, cfg)
                     elements = self.elements if self.target_app and not self.local else None
-                    resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
+                    resolver = Resolver(
+                        ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring
+                    )
                     agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                     await agent.start()
                     break

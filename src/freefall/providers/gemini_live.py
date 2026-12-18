@@ -257,7 +257,11 @@ class GeminiLiveSession:
         self._closed = False
         url = build_ws_url(self.base_url)
         parsed = urlparse(url)
-        if parsed.scheme == "ws" and not is_loopback_host(parsed.hostname) and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1":
+        if (
+            parsed.scheme == "ws"
+            and not is_loopback_host(parsed.hostname)
+            and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1"
+        ):
             raise ProviderError(
                 f"refusing cleartext ws:// to {parsed.hostname!r}; use wss:// or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
             )

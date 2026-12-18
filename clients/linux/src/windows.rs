@@ -136,6 +136,27 @@ struct Paint {
     painted: bool,
 }
 
+/// Merge two rects only when their union is exact (no uncovered gap between them).
+fn merge_exact(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
+    if a[0] == b[0] && a[2] == b[2] {
+        let (ay2, by2) = (a[1].saturating_add(a[3]), b[1].saturating_add(b[3]));
+        if a[1] <= by2 && b[1] <= ay2 {
+            let y1 = a[1].min(b[1]);
+            let y2 = ay2.max(by2);
+            return Some([a[0], y1, a[2], y2 - y1]);
+        }
+    }
+    if a[1] == b[1] && a[3] == b[3] {
+        let (ax2, bx2) = (a[0].saturating_add(a[2]), b[0].saturating_add(b[2]));
+        if a[0] <= bx2 && b[0] <= ax2 {
+            let x1 = a[0].min(b[0]);
+            let x2 = ax2.max(bx2);
+            return Some([x1, a[1], x2 - x1, a[3]]);
+        }
+    }
+    None
+}
+
 fn contains(outer: [i32; 4], inner: [i32; 4]) -> bool {
     outer[0] <= inner[0]
         && outer[1] <= inner[1]
@@ -184,12 +205,18 @@ impl PaintTracker {
     }
 
     /// DamageNotify with `area` relative to the frame.
-    /// Only a single rect covering `p.client` marks it painted: unioning small
-    /// disjoint updates into one bounding box would expose un-repainted pixels.
+    /// Only merge rects whose union leaves no uncovered gap, so small disjoint
+    /// updates never combine into a bounding box over un-repainted pixels.
     pub fn on_damage(&mut self, frame: u32, area: [i32; 4]) {
         if let Some(p) = self.frames.get_mut(&frame) {
-            if contains(area, p.client) {
-                p.covered = Some(area);
+            let covered = match p.covered {
+                None => area,
+                Some(c) if contains(c, area) => c,
+                Some(c) if contains(area, c) => area,
+                Some(c) => merge_exact(c, area).unwrap_or(area),
+            };
+            p.covered = Some(covered);
+            if contains(covered, p.client) {
                 p.painted = true;
             }
         }

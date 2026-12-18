@@ -306,16 +306,23 @@ impl PipeWireFrames {
                             (c.offset() as usize, c.size() as usize, c.stride())
                         };
                         let [w, h] = n.size;
-                        let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-                        let end = offset.saturating_add(size).min(bytes.len());
-                        let need = stride
-                            .checked_mul((h as usize).saturating_sub(1))
-                            .and_then(|n| (w as usize).checked_mul(4).and_then(|r| n.checked_add(r)));
-                        if w == 0 || h == 0 || end <= offset || need.is_none_or(|n| end - offset < n) {
+                        if w == 0 || h == 0 {
                             return;
                         }
-                        let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-                        let needed = stride * (h as usize - 1) + w as usize * 4;
+                        let stride = if stride > 0 {
+                            stride as usize
+                        } else {
+                            let Some(row) = (w as usize).checked_mul(4) else {
+                                return;
+                            };
+                            row
+                        };
+                        let Some(needed) = stride
+                            .checked_mul(h as usize - 1)
+                            .and_then(|rows| (w as usize).checked_mul(4).and_then(|r| rows.checked_add(r)))
+                        else {
+                            return;
+                        };
                         let data = if let Some(bytes) = d.data() {
                             let end = offset.saturating_add(size).min(bytes.len());
                             if end <= offset || end - offset < needed {

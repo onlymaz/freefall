@@ -258,14 +258,6 @@ impl Transport for WsTransport {
         // already sent still get read by a zero-timeout recv.
         let deadline = deadline_after(timeout.max(Duration::from_millis(1)));
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(None);
-            }
-            self.ws
-                .get_mut()
-                .set_read_timeout(Some(remaining.max(Duration::from_millis(1))))
-                .map_err(|e| e.to_string())?;
             return match self.ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),

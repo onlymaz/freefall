@@ -11,8 +11,6 @@ import os
 from time import perf_counter
 from uuid import uuid4
 
-import httpx
-
 from .structured import answers, levels, validate
 
 

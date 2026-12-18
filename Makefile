@@ -2,13 +2,14 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: app app-debug app-stable app-adhoc install-app forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-adhoc   same as make app, ad-hoc signed (permissions drop on each rebuild)"
+	@echo "make install-app copy app/build/Freefall.app into /Applications and verify signature"
 	@echo "make forget-signing  delete the local signing identity make app created (its own keychain)"
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
@@ -50,6 +51,13 @@ brain-only:
 
 open:
 	open app/build/Freefall.app
+
+install-app:
+	@test -d app/build/Freefall.app || { echo "error: run make app first"; exit 1; }
+	@rm -rf /Applications/Freefall.app
+	ditto app/build/Freefall.app /Applications/Freefall.app
+	codesign --verify --strict --deep /Applications/Freefall.app
+	@echo "Installed /Applications/Freefall.app"
 
 $(PY):
 	scripts/install.sh --brain
@@ -274,7 +282,7 @@ ci-secrets: tools-gitleaks
 ci-deps: tools-python tools-cargo-deny
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
-	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt; do \
+	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt scripts/brain-lock-linux.txt; do \
 		if [ -f "$$lock" ]; then \
 			$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r "$$lock"; \
 		fi; \

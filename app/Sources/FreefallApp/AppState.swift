@@ -1207,11 +1207,12 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
-            self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
+            guard current == gen else { self.audioWatchLock.unlock(); return }
+            if requiresLive && !self.live { self.audioWatchLock.unlock(); return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            let seq = self.audioSeq
+            self.audioWatchLock.unlock()
+            self.session?.sendAudio(c, seq: seq)
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()

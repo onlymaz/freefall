@@ -98,14 +98,30 @@ public enum BrainLaunch {
     /// its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
                                         ownerToken: String? = nil) -> [String: String] {
-        var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
-        for k in Array(env.keys) {
-            if k.hasPrefix("DYLD_") || k.hasPrefix("PYTHON") || k.hasPrefix("FREEFALL_UPDATE_TEST_")
-                || k == "FREEFALL_ALLOW_CLEARTEXT_BASE_URL" {
-                env.removeValue(forKey: k)
+        // Strict allowlist: only standard runtime/locale/proxy/CA variables and
+        // non-secret FREEFALL_* settings pass through from the parent process.
+        // Inherited API keys, DYLD_*/LD_*/PYTHON*, test hooks, and arbitrary
+        // credentials are dropped by default (public #1220).
+        let allow: Set<String> = [
+            "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "TZ", "COLORTERM",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+            "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
+            "https_proxy", "http_proxy", "no_proxy", "all_proxy",
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+            "__CF_USER_TEXT_ENCODING", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+        ]
+        var env = base.filter { k, _ in
+            if isInheritedAPIKeyEnv(k) { return false }
+            if allow.contains(k) || k.hasPrefix("LC_") { return true }
+            if k.hasPrefix("FREEFALL_") {
+                return k != ownerTokenEnv
+                    && k != "FREEFALL_APP_KEYS"
+                    && k != "FREEFALL_EXIT_WITH_APP"
+                    && k != "FREEFALL_ALLOW_CLEARTEXT_BASE_URL"
+                    && !k.hasPrefix("FREEFALL_UPDATE_TEST_")
             }
+            return false
         }
-        env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }

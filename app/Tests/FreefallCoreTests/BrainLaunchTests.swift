@@ -29,12 +29,18 @@ import Testing
         // public #1220 (with #1250): only keys saved in the app reach its brain.
         let base = ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited", "openai_api_key": "lower",
                     "ANTHROPIC_API_KEY": "inherited-a", "TYPESAFE_API_KEY": "inherited-t",
+                    "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib", "PYTHONHOME": "/tmp/py",
+                    "NODE_OPTIONS": "--require x", "UNRELATED_SECRET": "nope",
+                    "FREEFALL_ALLOW_CLEARTEXT_BASE_URL": "1", "FREEFALL_UPDATE_TEST_FEED": "http://x",
                     "FREEFALL_DEXTER_KEY": "own-server", "FREEFALL_PROVIDER": "ollama:m"]
         let env = BrainLaunch.childEnvironment(base: base,
                                                keys: ["OPENROUTER_API_KEY": Self.fake, "OPENAI_API_KEY": ""])
         #expect(env["OPENROUTER_API_KEY"] == Self.fake)  // saved in the Keychain: still reaches the brain
         #expect(env["OPENAI_API_KEY"] == nil)  // inherited, and an empty Keychain value adds nothing
         #expect(env["openai_api_key"] == nil && env["ANTHROPIC_API_KEY"] == nil && env["TYPESAFE_API_KEY"] == nil)
+        #expect(env["DYLD_INSERT_LIBRARIES"] == nil && env["PYTHONHOME"] == nil)
+        #expect(env["NODE_OPTIONS"] == nil && env["UNRELATED_SECRET"] == nil)
+        #expect(env["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == nil && env["FREEFALL_UPDATE_TEST_FEED"] == nil)
         // Not a model key: the user's own pointer server and other settings stay.
         #expect(env["FREEFALL_DEXTER_KEY"] == "own-server" && env["FREEFALL_PROVIDER"] == "ollama:m")
         #expect(env["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY")

@@ -12,19 +12,36 @@ import Testing
 
     /// Renders `u` and returns (frames, sample rate, peak 0...1).
     static func render(_ u: AVSpeechUtterance, to path: String?) async -> (frames: Int, rate: Double, peak: Float) {
-        let synth = AVSpeechSynthesizer()
-        var frames = 0, rate = 0.0
-        var peak: Float = 0
-        var file: AVAudioFile?
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        final class RenderState: @unchecked Sendable {
+            let lock = NSLock()
+            let done: CheckedContinuation<Void, Never>
             var finished = false
-            synth.write(u) { buffer in
+            var frames = 0
+            var rate = 0.0
+            var peak: Float = 0
+            var file: AVAudioFile?
+
+            init(_ done: CheckedContinuation<Void, Never>) { self.done = done }
+
+            func finish() {
+                lock.lock()
+                guard !finished else { lock.unlock(); return }
+                finished = true
+                let cont = done
+                lock.unlock()
+                cont.resume()
+            }
+
+            func snapshot() -> (frames: Int, rate: Double, peak: Float) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (frames, rate, peak)
+            }
+
+            func add(_ pcm: AVAudioPCMBuffer, path: String?) {
+                lock.lock()
+                defer { lock.unlock() }
                 guard !finished else { return }
-                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
-                    finished = true  // an empty buffer marks the end
-                    done.resume()
-                    return
-                }
                 frames += Int(pcm.frameLength)
                 rate = pcm.format.sampleRate
                 if let ch = pcm.floatChannelData?[0] {
@@ -41,7 +58,30 @@ import Testing
                 }
             }
         }
-        return (frames, rate, peak)
+
+        nonisolated(unsafe) let synth = AVSpeechSynthesizer()
+        var holder: RenderState?
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let state = RenderState(done)
+            holder = state
+            // AVSpeechSynthesizer.write may never emit an empty sentinel buffer in
+            // headless/CLT environments; resume once after a deadline so the test
+            // never leaks its continuation or hangs.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
+                synth.stopSpeaking(at: .immediate)
+                state.finish()
+            }
+            synth.write(u) { buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
+                    state.finish()  // an empty buffer marks the end
+                    return
+                }
+                state.add(pcm, path: path)
+            }
+        }
+        guard let state = holder else { return (0, 0, 0) }
+        _ = synth  // keep synthesizer alive until rendering completes
+        return state.snapshot()
     }
 
     @Test func onDeviceVoiceRendersTheReply() async throws {

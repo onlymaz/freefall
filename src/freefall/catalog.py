@@ -151,13 +151,16 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
         trust_env=False,
         headers={"user-agent": USER_AGENT, "accept": "application/json"},
     ) as c:
-        resp = c.get(url)
-        if resp.status_code >= 400:
-            raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
-        if len(resp.content) > MAX_BYTES:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+        with c.stream("GET", url) as resp:
+            if resp.status_code >= 400:
+                raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > MAX_BYTES:
+                    raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
         try:
-            return resp.json()
+            return json.loads(buf)
         except ValueError:
             raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
 
@@ -182,7 +185,7 @@ def _valid_cached_model(row: Any) -> bool:
 
 def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data["models"], list) or not all(_valid_cached_model(row) for row in data["models"]):
             return None
         models = [Model(**{k: m[k] for k in ("id", "name", "vision", "tools", "context")}) for m in data["models"]]

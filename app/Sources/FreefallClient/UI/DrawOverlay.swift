@@ -486,7 +486,7 @@ public enum SecureFields {
     public static func rects(pid: pid_t, maxNodes: Int = 3000) -> [CGRect] {
         var out: [CGRect] = []
         var seen = 0
-        var stack = AXNode.application(pid: pid).windows
+        var stack = AXNode.application(pid: pid).allWindows
         while let n = stack.popLast(), seen < maxNodes {
             seen += 1
             if n.isSecure {

@@ -31,7 +31,7 @@ PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
 # sheet or alert around it. The safety gate reads all three.
-TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
+TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog", "subrole")
 # layer: the open menu, popover, sheet or dialog an element sits in. The
 # client lists those elements first; the prompt marks them, so the model
 # targets what is on top instead of a control behind it with the same name.

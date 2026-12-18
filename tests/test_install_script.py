@@ -77,6 +77,7 @@ def mac_release(tmp_path):
     exe = app / "MacOS" / "Freefall"
     exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     exe.chmod(0o755)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(src / "Freefall.app")], check=True)
     release = tmp_path / "release"
     release.mkdir()
     subprocess.run(

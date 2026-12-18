@@ -1207,11 +1207,12 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
-            self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
+            guard current == gen else { self.audioWatchLock.unlock(); return }
+            if requiresLive && !self.live { self.audioWatchLock.unlock(); return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            let seq = self.audioSeq
+            self.audioWatchLock.unlock()
+            self.session?.sendAudio(c, seq: seq)
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1563,7 +1564,10 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) {
+            try? d.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
     }
 }
 

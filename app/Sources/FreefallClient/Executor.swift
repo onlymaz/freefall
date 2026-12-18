@@ -304,7 +304,7 @@ public final class Executor {
                                planned: planned, cursor: cursor)
         case .drive:
             // A release without a point (`release_mouse`) always goes through.
-            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
+            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .mouseDrag || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
                 // refuse any where that is not the target app's.
                 guard let stack = windowStack() else {

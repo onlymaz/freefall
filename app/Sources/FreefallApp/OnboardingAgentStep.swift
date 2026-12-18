@@ -323,7 +323,10 @@ extension OnboardingView {
             let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)
-            guard state.provider == provider, keyDraft.value == key else { return }  // changed meanwhile
+            guard state.provider == provider, keyDraft.value == key else {
+                keyCheck = .idle
+                return
+            }  // changed meanwhile
             keyCheck = .done(verdict)
             if verdict.saves { saveKey() }
         }
@@ -336,9 +339,16 @@ extension OnboardingView {
         }
     }
 
-    /// The key check's network: an ephemeral session (no cookies, no cache).
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    /// The key check's network: an ephemeral session (no cookies, no cache, no redirects).
     static func send(_ request: URLRequest) async -> Int? {
-        let session = URLSession(configuration: .ephemeral)
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         guard let (_, response) = try? await session.data(for: request) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode

@@ -92,7 +92,7 @@ public enum UpdateCheck {
         guard let line, let raw = try? JSONDecoder().decode(Raw.self, from: Data(line.utf8)) else {
             return .failed(unreadable, releases: nil)
         }
-        let releases = raw.releases_url.flatMap(URL.init(string:))
+        let releases = raw.releases_url.flatMap(URL.init(string:)).flatMap { $0.scheme?.lowercased() == "https" && $0.host != nil ? $0 : nil }
         switch raw.status {
         case "up_to_date": return .upToDate(raw.message ?? "Freefall is up to date.")
         case "no_key": return .noKey(raw.message ?? "This build cannot verify updates.", releasesURL: releases)
@@ -104,7 +104,8 @@ public enum UpdateCheck {
             guard isNewer(v, than: current) else {
                 return .failed("The update would not be newer than \(current), so it was refused.", releases: releases)
             }
-            let offer = Offer(current: current, version: v, tag: tag, notesURL: raw.notes_url.flatMap(URL.init(string:)),
+            let notes = raw.notes_url.flatMap(URL.init(string:)).flatMap { $0.scheme?.lowercased() == "https" && $0.host != nil ? $0 : nil }
+            let offer = Offer(current: current, version: v, tag: tag, notesURL: notes,
                               releasesURL: releases, asset: asset, path: raw.path)
             if raw.status == "available" { return .available(offer) }
             guard let p = raw.path, p.hasPrefix("/") else { return .failed(unreadable, releases: releases) }
@@ -242,7 +243,16 @@ public enum UpdateCheck {
             do { try p.run() } catch { return nil }
             let deadline = Date().addingTimeInterval(timeout)
             while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { p.terminate(); p.waitUntilExit(); return nil }
+            if p.isRunning {
+                p.terminate()
+                let killAt = Date().addingTimeInterval(2)
+                while p.isRunning && Date() < killAt { Thread.sleep(forTimeInterval: 0.05) }
+                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                p.waitUntilExit()
+                out.fileHandleForReading.readabilityHandler = nil
+                err.fileHandleForReading.readabilityHandler = nil
+                return nil
+            }
             p.waitUntilExit()
             out.fileHandleForReading.readabilityHandler = nil
             err.fileHandleForReading.readabilityHandler = nil

@@ -124,19 +124,37 @@ public final class BrainProcess {
         tokenLock.unlock()
     }
 
-    /// True when something accepts TCP connections on host:port.
+    /// True when something accepts TCP connections on host:port (IPv4 or IPv6).
     public static func listening(host: String, port: Int) -> Bool {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr(host == "::1" ? "127.0.0.1" : host)
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_family = AF_UNSPEC
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")), String(port), &hints, &res) == 0,
+              let head = res else { return false }
+        defer { freeaddrinfo(head) }
+        var cur: UnsafeMutablePointer<addrinfo>? = head
+        while let info = cur {
+            let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
+            if fd >= 0 {
+                let flags = fcntl(fd, F_GETFL, 0)
+                if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
+                let r = connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen)
+                var ok = (r == 0)
+                if !ok && errno == EINPROGRESS {
+                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    if poll(&pfd, 1, 250) > 0 {
+                        var soErr: Int32 = 0
+                        var len = socklen_t(MemoryLayout<Int32>.size)
+                        if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0 { ok = true }
+                    }
+                }
+                close(fd)
+                if ok { return true }
+            }
+            cur = info.pointee.ai_next
         }
-        return r == 0
+        return false
     }
 
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
@@ -245,11 +263,14 @@ public final class BrainProcess {
         let token = BrainLaunch.newOwnerToken()
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
         let log = logURL
-        // Owner-only log (0600): it never holds keys, but it holds what the brain said.
+        // Owner-only log (0600), never following a pre-existing symlink.
         // The last run's log moves to brain.1.log first, so a restart after the
         // brain stopped keeps the error that stopped it.
         BrainLogs.rotate(log)
-        if let h = try? FileHandle(forWritingTo: log) {
+        let logFD = open(log.path, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0o600)
+        if logFD >= 0 {
+            fchmod(logFD, 0o600)
+            let h = FileHandle(fileDescriptor: logFD, closeOnDealloc: true)
             p.standardOutput = h
             p.standardError = h
         }
@@ -268,8 +289,11 @@ public final class BrainProcess {
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
-            if Self.listening(host: host, port: port) { return .started }
             if !p.isRunning { break }
+            if Self.listening(host: host, port: port) {
+                if !p.isRunning { break }
+                return .started
+            }
             Thread.sleep(forTimeInterval: 0.2)
         }
         let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
@@ -295,7 +319,10 @@ public final class BrainProcess {
             p.terminate()
             let deadline = Date().addingTimeInterval(3)
             while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            if p.isRunning {
+                kill(p.processIdentifier, SIGKILL)
+                p.waitUntilExit()
+            }
         }
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil

@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -115,10 +117,14 @@ impl D3d {
             // may end right after its pixels: never claim more than that.
             let img = if mapped.pData.is_null() || h == 0 || row == 0 || pitch < row {
                 Err("capture: short texture readback".into())
-            } else {
-                let len = pitch * (h as usize - 1) + row;
+            } else if let Some(len) = pitch
+                .checked_mul(h as usize - 1)
+                .and_then(|n| n.checked_add(row))
+            {
                 let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, len);
                 Bgra::from_rows(w, h, pitch, bytes)
+            } else {
+                Err("capture: texture size overflow".into())
             };
             self.context.Unmap(&staging, 0);
             img
@@ -168,19 +174,25 @@ impl Stream {
                 }
             }
             if let Some(f) = newest {
-                let content = f.ContentSize().map_err(err("content size"))?;
+                struct CloseFrame(Direct3D11CaptureFrame);
+                impl Drop for CloseFrame {
+                    fn drop(&mut self) {
+                        let _ = self.0.Close();
+                    }
+                }
+                let f = CloseFrame(f);
+                let content = f.0.ContentSize().map_err(err("content size"))?;
                 if !frame::has_pixels(content.Width, content.Height) {
                     // A minimized or mid-resize window sends an empty frame:
                     // skip it (Recreate would fail with E_INVALIDARG) and keep
                     // the last frame, as for an unchanged screen.
-                    let _ = f.Close();
                 } else {
-                    let surface = f.Surface().map_err(err("surface"))?;
+                    let surface = f.0.Surface().map_err(err("surface"))?;
                     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
                     // SAFETY: the surface wraps a D3D11 texture on our device.
                     let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
                     let img = d3d.read(&texture, content);
-                    let _ = f.Close();
+                    drop(f);
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
                         self.pool

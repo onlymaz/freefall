@@ -263,21 +263,10 @@ extension AppState {
     }
 
     private static func loginStatus(_ codex: String, env: [String: String], home: String) -> ChatGPTPlan.SignIn {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: codex)
-        p.arguments = ["login", "status"]
-        p.environment = env  // trimmed: no keys, trusted PATH folders only
-        p.currentDirectoryURL = URL(fileURLWithPath: home)
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
-        p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return .unknown }
-        let deadline = Date().addingTimeInterval(10)
-        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        if p.isRunning { stop(p); return .unknown }
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return ChatGPTPlan.classify(exitCode: p.terminationStatus, output: text)
+        guard let res = CLIProbe.run(codex, ["login", "status"], environment: env, directory: home, timeout: 10) else {
+            return .unknown
+        }
+        return ChatGPTPlan.classify(exitCode: res.exitCode, output: res.output)
     }
 }
 

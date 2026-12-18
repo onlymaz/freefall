@@ -55,9 +55,16 @@ release_base() {
   BASE="https://github.com/$REPO/releases/latest/download"
 }
 
-# fetch <url> <file>: HTTPS only (file:// for a local mirror), redirects HTTPS only.
+# fetch <url> <file>: HTTPS only (file:// only when FREEFALL_RELEASE_URL is a local file:// mirror).
 fetch() {
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" \
+  protos='=https'
+  retry='--retry 2'
+  case "${FREEFALL_RELEASE_URL:-}" in
+    file://*) protos='=https,file'; retry='' ;;
+  esac
+  # shellcheck disable=SC2086
+  curl -fsSL --proto "$protos" --proto-redir '=https' $retry -o "$2" "$1" \
+    && [ -e "$2" ] \
     || fail "could not download $1 (is there a release with this file yet?)"
 }
 
@@ -94,6 +101,11 @@ download_checked() {
 }
 
 install_macos() {
+  arch=${FREEFALL_ARCH:-$(uname -m)}
+  case "$arch" in
+    arm64) ;;
+    *) fail "Freefall for macOS requires Apple silicon (arm64); this Mac is $arch." ;;
+  esac
   ver=$(sw_vers -productVersion 2>/dev/null || echo 0)
   major=${ver%%.*}
   [ "$major" -ge 14 ] 2>/dev/null || fail "Freefall needs macOS 14 or newer (this Mac has $ver)."
@@ -118,16 +130,26 @@ install_macos() {
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
   [ -w "$DEST" ] || fail "cannot write to $DEST"
-  STAGE="$DEST/.Freefall.app.installing"
-  rm -rf "$STAGE"
+  STAGE=$(mktemp -d "$DEST/.Freefall.app.XXXXXX") || fail "could not stage in $DEST"
+  rmdir "$STAGE"
   ditto "$MNT/Freefall.app" "$STAGE" || fail "could not copy Freefall.app to $DEST"
+  codesign --verify --strict --deep "$STAGE" >/dev/null 2>&1 || fail "signature check failed for Freefall.app; nothing was installed"
   hdiutil detach -quiet "$MNT" >/dev/null 2>&1 || hdiutil detach -force -quiet "$MNT" >/dev/null 2>&1 || true
   MNT=""
 
   if [ -e "$DEST/Freefall.app" ]; then
-    rm -rf "$DEST/Freefall.app" || fail "could not replace $DEST/Freefall.app"
+    OLD=$(mktemp -d "$DEST/.Freefall.app.old.XXXXXX") || fail "could not replace $DEST/Freefall.app"
+    rmdir "$OLD"
+    mv "$DEST/Freefall.app" "$OLD" || fail "could not replace $DEST/Freefall.app"
+    if mv "$STAGE" "$DEST/Freefall.app"; then
+      rm -rf "$OLD"
+    else
+      mv "$OLD" "$DEST/Freefall.app" 2>/dev/null || true
+      fail "could not move Freefall.app into $DEST"
+    fi
+  else
+    mv "$STAGE" "$DEST/Freefall.app" || fail "could not move Freefall.app into $DEST"
   fi
-  mv "$STAGE" "$DEST/Freefall.app" || fail "could not move Freefall.app into $DEST"
   STAGE=""
   # Only this app, and only after its checksum matched.
   xattr -dr com.apple.quarantine "$DEST/Freefall.app" 2>/dev/null || true
@@ -153,7 +175,8 @@ install_linux() {
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
   chmod 755 "$TMP/$APPIMAGE_NAME"
-  mv "$TMP/$APPIMAGE_NAME" "$DEST/freefall" || fail "could not write $DEST/freefall"
+  LSTAGE=$(mktemp "$DEST/.freefall.XXXXXX") || fail "could not stage in $DEST"
+  cp "$TMP/$APPIMAGE_NAME" "$LSTAGE" && chmod 755 "$LSTAGE" && mv -f "$LSTAGE" "$DEST/freefall" || { rm -f "$LSTAGE"; fail "could not write $DEST/freefall"; }
   say "Installed $DEST/freefall"
   case ":$PATH:" in
     *":$DEST:"*) say "Run: freefall" ;;

@@ -58,9 +58,9 @@ class Capturer:
         if not keep:
             # The screen still matches the newest kept frame: record that so the
             # observation clock measures real staleness, not gate hold time.
-            newest = self.ring.newest()
-            if newest is not None:
-                newest.meta["verified_t"] = t
+            with self.ring._lock:
+                if self.ring._frames:
+                    self.ring._frames[-1].meta["verified_t"] = t
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)
@@ -97,7 +97,8 @@ class Capturer:
             self._stop.wait(max(0.0, period - elapsed))
 
     def start(self) -> "Capturer":
-        if self._thread is None:
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="freefall-capture", daemon=True)
             self._thread.start()
         return self
@@ -106,4 +107,5 @@ class Capturer:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2.0)
-            self._thread = None
+            if not self._thread.is_alive():
+                self._thread = None

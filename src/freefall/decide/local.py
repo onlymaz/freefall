@@ -203,10 +203,12 @@ def risky(text: str) -> bool:
     An underscore is read as a space: it is a word character, so the word
     boundary never found the word in an accessibility id such as
     `send_button`, the only name an unlabelled icon button has."""
-    n = normalize(text).replace("_", " ")
-    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
-        if _match(t) or _match(t.translate(_LOOKALIKES)):
-            return True
+    base = normalize(text).replace("_", " ")
+    split = normalize(re.sub(r"([a-z])([A-Z])", r"\1 \2", text)).replace("_", " ")
+    for raw in (base,) if split == base else (base, split):
+        for t in (raw, strip_marks(_MARKED_SAFE.sub(" ", raw))):
+            if _match(t) or _match(t.translate(_LOOKALIKES)):
+                return True
     return False
 
 
@@ -219,7 +221,7 @@ def risk_level(text: str, levels: int = 5) -> float:
     top = levels - 1
     if risky(text):
         return float(top)
-    if MILD.search(text):
+    if MILD.search(normalize(text)):
         return float(max(1, top // 2))
     return 0.0
 

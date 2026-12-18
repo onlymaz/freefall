@@ -15,11 +15,15 @@ export FREEFALL_KEYCHAIN_SERVICE="${FREEFALL_KEYCHAIN_SERVICE:-ai.freefall.tests
 cd "$(dirname "$0")/.."
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
+CLT_PLUGINS=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then
-  exec swift test \
-    -Xswiftc -F -Xswiftc "$CLT_FW" \
+  set -- -Xswiftc -F -Xswiftc "$CLT_FW" \
     -Xlinker -rpath -Xlinker "$CLT_FW" \
     -Xlinker -rpath -Xlinker "$CLT_LIB" \
     "$@"
+  if [ -d "$CLT_PLUGINS" ]; then
+    set -- -Xswiftc -plugin-path -Xswiftc "$CLT_PLUGINS" "$@"
+  fi
+  exec swift test "$@"
 fi
 exec swift test "$@"

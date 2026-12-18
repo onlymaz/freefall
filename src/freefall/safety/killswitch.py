@@ -10,21 +10,26 @@ class KillSwitch:
         self.window_s = window_s
         self._last_esc: float | None = None
         self._stopped = threading.Event()
+        self._lock = threading.Lock()
         self.reason: str | None = None
 
     def on_escape(self, t: float) -> bool:
         """Feed an Esc key-down at time t (seconds). True if this triggers the stop."""
-        if self._last_esc is not None and 0 <= t - self._last_esc <= self.window_s:
-            self.trigger("Esc pressed twice")
-            self._last_esc = None
-            return True
-        self._last_esc = t
-        return False
+        with self._lock:
+            if self._last_esc is not None and 0 <= t - self._last_esc <= self.window_s:
+                if not self._stopped.is_set():
+                    self.reason = "Esc pressed twice"
+                    self._stopped.set()
+                self._last_esc = None
+                return True
+            self._last_esc = t
+            return False
 
     def trigger(self, reason: str) -> None:
-        if not self._stopped.is_set():
-            self.reason = reason
-            self._stopped.set()
+        with self._lock:
+            if not self._stopped.is_set():
+                self.reason = reason
+                self._stopped.set()
 
     @property
     def stopped(self) -> bool:

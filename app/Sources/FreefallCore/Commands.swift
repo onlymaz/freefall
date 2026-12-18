@@ -295,7 +295,10 @@ public enum CommandParser {
                 if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }
                 return ok(.type(text: text))
             case "open":
-                let printable = !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+                let printable = !text.unicodeScalars.contains {
+                    CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .format
+                        || $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
+                }
                 guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.count <= maxOpenChars, printable else {
                     return bad("open needs an app or folder name (1-\(maxOpenChars) printable chars)")
                 }

@@ -66,7 +66,11 @@ class EnergyVAD:
 
     def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
         """Process every sample. Callers can skip the growing speech snapshot between partials."""
-        # Count PCM16 samples so fractional milliseconds survive across chunks.
+        # Count PCM16 samples and trim odd trailing byte so alignment stays intact.
+        if not pcm:
+            return []
+        if len(pcm) & 1:
+            pcm = pcm[:-1]
         if not pcm:
             return []
         samples = len(pcm) // 2
@@ -135,6 +139,11 @@ class EnergyVAD:
     def flush(self) -> list[VADEvent]:
         if self._active and self._buf:
             self._active = False
+            self._voiced_samples = 0
+            self._silent_samples = 0
+            self._steady_samples = 0
+            self._peak_db = -120.0
+            self._pre = []
             pcm, self._buf = bytes(self._buf), bytearray()
             return [VADEvent("end", pcm, self._t)]
         return []

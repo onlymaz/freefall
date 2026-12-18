@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use x11rb::connection::{Connection, RequestConnection};
@@ -378,17 +378,27 @@ impl X11Capture {
                 .map_err(e)?
                 .check()
                 .map_err(e)?;
-            c.change_window_attributes(
-                w.frame,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
-            )
-            .map_err(e)?;
-            // Created after the redirect: the server's seed copy is never
-            // reported, only drawing that happens from now on.
-            let damage = c.generate_id().map_err(e)?;
-            c.damage_create(damage, w.frame, damage::ReportLevel::BOUNDING_BOX)
+            let damage = (|| -> Result<u32, String> {
+                c.change_window_attributes(
+                    w.frame,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                )
                 .map_err(e)?;
-            c.clear_area(true, w.id, 0, 0, 0, 0).map_err(e)?;
+                // Created after the redirect: the server's seed copy is never
+                // reported, only drawing that happens from now on.
+                let damage = c.generate_id().map_err(e)?;
+                c.damage_create(damage, w.frame, damage::ReportLevel::BOUNDING_BOX)
+                    .map_err(e)?;
+                c.clear_area(true, w.id, 0, 0, 0, 0).map_err(e)?;
+                Ok(damage)
+            })();
+            let damage = match damage {
+                Ok(d) => d,
+                Err(err) => {
+                    let _ = c.composite_unredirect_window(w.frame, composite::Redirect::AUTOMATIC);
+                    return Err(err);
+                }
+            };
             self.redirected.borrow_mut().insert(w.frame, damage);
             self.paint
                 .borrow_mut()
@@ -588,6 +598,23 @@ impl Capture for X11Capture {
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    held: Held,
+    borrowed: HashMap<u32, u8>,
+}
+
+impl Drop for XTestInput {
+    fn drop(&mut self) {
+        if self.borrowed.is_empty() {
+            return;
+        }
+        if let Ok((_, per, _)) = self.x.keyboard_map() {
+            let zeros = vec![0u32; per.max(1) as usize];
+            for (_, code) in self.borrowed.drain() {
+                let _ = self.x.conn.change_keyboard_mapping(1, code, per, &zeros);
+            }
+            let _ = self.x.conn.flush();
+        }
+    }
 }
 
 impl XTestInput {
@@ -596,14 +623,26 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            held: Held::default(),
+            borrowed: HashMap::new(),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
+        let mut agent_codes = HashSet::new();
+        for name in self.held.keys() {
+            if let Ok(sym) = keysyms::keysym(name) {
+                for (code, _) in self.x.keycodes_for(sym)? {
+                    agent_codes.insert(code);
+                }
+            }
+        }
         for sym in keysyms::MODIFIERS {
             for (code, _) in self.x.keycodes_for(sym)? {
-                if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
+                if !agent_codes.contains(&code) && keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
                     return Ok(true);
                 }
             }
@@ -619,12 +658,28 @@ impl XTestInput {
         Ok(())
     }
 
-    fn key(&self, keysym: u32, press: bool) -> Result<(), String> {
+    fn key(&mut self, keysym: u32, press: bool) -> Result<(), String> {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
         } else {
             xproto::KEY_RELEASE_EVENT
         };
+        if !press
+            && let Some(spare) = self.borrowed.remove(&keysym)
+        {
+            let res = self.fake(kind, spare, 0, 0);
+            let _ = self.x.conn.sync();
+            if let Ok((_, per, _)) = self.x.keyboard_map() {
+                if let Ok(cookie) =
+                    self.x
+                        .conn
+                        .change_keyboard_mapping(1, spare, per, &vec![0u32; per.max(1) as usize])
+                {
+                    let _ = cookie.check();
+                }
+            }
+            return res;
+        }
         if let Some((code, shift)) = self.x.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
             let shift_code = if shift {
                 self.x.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
@@ -634,7 +689,12 @@ impl XTestInput {
             if let (Some(s), true) = (shift_code, press) {
                 self.fake(xproto::KEY_PRESS_EVENT, s, 0, 0)?;
             }
-            self.fake(kind, code, 0, 0)?;
+            if let Err(err) = self.fake(kind, code, 0, 0) {
+                if let (Some(s), true) = (shift_code, press) {
+                    let _ = self.fake(xproto::KEY_RELEASE_EVENT, s, 0, 0);
+                }
+                return Err(err);
+            }
             if let (Some(s), false) = (shift_code, press) {
                 self.fake(xproto::KEY_RELEASE_EVENT, s, 0, 0)?;
             }
@@ -662,12 +722,50 @@ impl XTestInput {
         if press {
             set(keysym)?;
             self.x.conn.sync().map_err(e)?;
-            self.fake(kind, spare, 0, 0)?;
+            if let Err(err) = self.fake(kind, spare, 0, 0) {
+                let _ = set(0);
+                return Err(err);
+            }
+            self.borrowed.insert(keysym, spare);
         } else {
             self.fake(kind, spare, 0, 0)?;
             self.x.conn.sync().map_err(e)?;
             set(0)?;
         }
+        Ok(())
+    }
+
+    fn send_ops(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
+        for ev in events {
+            for op in input::ops(std::slice::from_ref(ev))? {
+                match op {
+                    Op::Motion { x, y } => {
+                        self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
+                    }
+                    Op::Button { button, press } => {
+                        let kind = if press {
+                            xproto::BUTTON_PRESS_EVENT
+                        } else {
+                            xproto::BUTTON_RELEASE_EVENT
+                        };
+                        self.fake(kind, keysyms::x_button(button), 0, 0)?;
+                    }
+                    Op::Scroll { x_button, count } => {
+                        for _ in 0..count {
+                            self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
+                            self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
+                        }
+                    }
+                    Op::Key { keysym, press } => self.key(keysym, press)?,
+                    Op::Sleep { ms } => {
+                        self.x.conn.flush().map_err(e)?;
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
+                }
+            }
+            self.held.apply(ev);
+        }
+        self.x.conn.sync().map_err(e)?;
         Ok(())
     }
 }
@@ -689,34 +787,33 @@ impl Input for XTestInput {
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
         }
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
-                }
-                Op::Button { button, press } => {
-                    let kind = if press {
-                        xproto::BUTTON_PRESS_EVENT
-                    } else {
-                        xproto::BUTTON_RELEASE_EVENT
-                    };
-                    self.fake(kind, keysyms::x_button(button), 0, 0)?;
-                }
-                Op::Scroll { x_button, count } => {
-                    for _ in 0..count {
-                        self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
-                        self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
-                    }
-                }
-                Op::Key { keysym, press } => self.key(keysym, press)?,
-                Op::Sleep { ms } => {
-                    self.x.conn.flush().map_err(e)?;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
-            }
+        if let Err(err) = self.send_ops(events) {
+            let _ = self.let_go();
+            return Err(err);
         }
-        self.x.conn.sync().map_err(e)?;
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.release_events();
+        let res = self.send_ops(&events);
+        self.held.clear();
+        res?;
+        Ok(names)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.let_go_events();
+        let res = self.send_ops(&events);
+        self.held.clear();
+        res?;
+        Ok(names)
     }
 }
 

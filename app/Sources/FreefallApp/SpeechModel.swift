@@ -87,10 +87,10 @@ final class SpeechModels: ObservableObject {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         process = p
-        func onMain(_ f: @escaping () -> Void) {
+        let onMain: (@escaping () -> Void) -> Void = { [weak self] f in
             DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
         }
-        DispatchQueue.global().async {
+        DispatchQueue.global().async { [weak self] in
             var ok = false
             if (try? p.run()) != nil {
                 var buffer = Data()
@@ -105,7 +105,7 @@ final class SpeechModels: ObservableObject {
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
             }
-            onMain { [weak self] in
+            onMain {
                 self?.process = nil
                 end(ok)
             }

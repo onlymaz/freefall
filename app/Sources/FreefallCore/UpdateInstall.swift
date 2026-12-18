@@ -379,15 +379,31 @@ public final class UpdateInstaller {
     /// Go back: swap Freefall-previous.app into the app's place. The failed
     /// build is deleted and the state cleared.
     public func rollback(runningApp: URL) throws {
-        guard let s = load(), fm.fileExists(atPath: s.previousPath) else {
+        guard let s = load(), s.previousPath == previousApp.path, fm.fileExists(atPath: previousApp.path) else {
             throw UpdateInstall.Failure("The previous version is no longer on this Mac.")
         }
-        let previous = URL(fileURLWithPath: s.previousPath)
+        let attrs = try? fm.attributesOfItem(atPath: previousApp.path)
+        guard (attrs?[.type] as? FileAttributeType) == .typeDirectory else {
+            throw UpdateInstall.Failure("The previous version is invalid.")
+        }
+        let previous = previousApp
         let staged = Self.stagedApp(next: runningApp)
         if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
         try fm.copyItem(at: previous, to: staged)
         do {
+            let wantID = Self.bundleInfo(runningApp).id
+            let gotID = Self.bundleInfo(staged).id
+            guard wantID != nil, gotID == wantID else {
+                throw UpdateInstall.Failure("The previous version does not match this app.")
+            }
+            let (runSig, prevSig) = signaturePair(runningApp: runningApp, staged: staged)
+            guard prevSig.valid, runSig.adhoc || prevSig.teamID == runSig.teamID else {
+                throw UpdateInstall.Failure("The previous version failed signature verification.")
+            }
             _ = try fm.replaceItemAt(runningApp, withItemAt: staged)
+        } catch let f as UpdateInstall.Failure {
+            try? fm.removeItem(at: staged)
+            throw f
         } catch {
             try? fm.removeItem(at: staged)
             throw UpdateInstall.Failure("Could not go back (\(error.localizedDescription)). Nothing was changed.")

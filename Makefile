@@ -2,13 +2,14 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: app app-debug app-stable app-adhoc install-app forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-adhoc   same as make app, ad-hoc signed (permissions drop on each rebuild)"
+	@echo "make install-app copy app/build/Freefall.app into /Applications and verify signature"
 	@echo "make forget-signing  delete the local signing identity make app created (its own keychain)"
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
@@ -50,6 +51,13 @@ brain-only:
 
 open:
 	open app/build/Freefall.app
+
+install-app:
+	@test -d app/build/Freefall.app || { echo "error: run make app first"; exit 1; }
+	@rm -rf /Applications/Freefall.app
+	ditto app/build/Freefall.app /Applications/Freefall.app
+	codesign --verify --strict --deep /Applications/Freefall.app
+	@echo "Installed /Applications/Freefall.app"
 
 $(PY):
 	scripts/install.sh --brain
@@ -177,7 +185,7 @@ TOOLS_BIN := .tools/bin
 TPY := .tools/venv/bin
 # The pinned toolchain's own folder first on PATH, so cargo, rustc, clippy and
 # rustfmt all come from it (a Homebrew Rust on PATH has no Windows std).
-TOOLCHAIN_BIN = $(dir $(shell rustup which --toolchain $(RUST_TOOLCHAIN) cargo))
+TOOLCHAIN_BIN = $(dir $(shell $(RUSTUP) which --toolchain $(RUST_TOOLCHAIN) cargo))
 CARGO = PATH="$(TOOLCHAIN_BIN):$$PATH" cargo
 # Line coverage of the brain on macOS was 81.11% on 15 Dec 2026; the floor
 # sits one point under it. Raise it when coverage goes up, never lower it.
@@ -242,7 +250,7 @@ ci-python: venv
 # Linux), then every client test, end to end against the real brain.
 ci-rust: venv
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets -- -D warnings
-	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
+	@if ! $(RUSTUP) target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
 		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_TARGET) -- -D warnings
 	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
@@ -274,8 +282,11 @@ ci-secrets: tools-gitleaks
 ci-deps: tools-python tools-cargo-deny
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
-	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
+	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt scripts/brain-lock-linux.txt; do \
+		if [ -f "$$lock" ]; then \
+			$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r "$$lock"; \
+		fi; \
+	done
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 

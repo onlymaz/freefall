@@ -70,6 +70,8 @@ public final class UserInputTap {
         return d
     }
 
+    deinit { stop() }
+
     public func resetKillSwitch() { arbiter.killSwitch.reset() }
 
     /// Install on the main run loop. Needs Accessibility or Input Monitoring;

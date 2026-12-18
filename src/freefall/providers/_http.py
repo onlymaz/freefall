@@ -140,9 +140,13 @@ async def sse_json(
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
             timing.mark_headers()
-        if resp.status_code >= 400:
-            body = await resp.aread()
-            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
+        if resp.status_code >= 300:
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body.extend(chunk)
+                if len(body) >= 65536:
+                    break
+            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(bytes(body))}"
             if resp.status_code == 404 and model_spec:
                 text += model_not_found_hint(model_spec)
             raise ProviderError(
@@ -179,7 +183,7 @@ async def post_json(
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or timeout_for(url))
-    if resp.status_code >= 400:
+    if resp.status_code >= 300:
         raise ProviderError(
             f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
             status=resp.status_code,

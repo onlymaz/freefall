@@ -130,11 +130,16 @@ public enum CaptureSource: String, Equatable, Sendable {
     public static func offTarget(_ planned: [OSEvent], stack: [StackedWindow], pointer: (x: Double, y: Double))
         -> (point: (x: Double, y: Double), blocker: StackedWindow?)?
     {
-        for e in planned {
+        for (i, e) in planned.enumerated() {
             let p: (x: Double, y: Double)
             switch e.kind {
             case .mouseDown, .mouseUp, .scroll:
                 if let x = e.x, let y = e.y { p = (x, y) } else if e.kind == .mouseDown { p = pointer } else { continue }
+            case .mouseDrag:
+                // Only check where a drag ends (a stand-alone `move` while holding
+                // mouse); dragging across a gap between two target windows is allowed.
+                guard i == planned.count - 1 else { continue }
+                if let x = e.x, let y = e.y { p = (x, y) } else { continue }
             default:
                 continue
             }

@@ -83,11 +83,18 @@ def leaks() -> list[str]:
             continue  # binary
         rel = p.relative_to(ROOT)
         for i, line in enumerate(text.splitlines(), start=1):
-            if MACHINE_PATH.search(line):
+            if ("Users" in line or "/home/" in line) and MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
-            for m in EMAIL.finditer(line):
-                if not EMAIL_OK.search(m.group(0)):
-                    problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
+            pos = line.find("@")
+            while pos != -1:
+                # Anchor around '@' so multi-megabyte single-line JSON fixtures
+                # stay O(n) instead of quadratic in EMAIL's leading [\w.+-]+.
+                lo = max(0, pos - 256)
+                hi = min(len(line), pos + 256)
+                for m in EMAIL.finditer(line, lo, hi):
+                    if m.start() <= pos < m.end() and not EMAIL_OK.search(m.group(0)):
+                        problems.append(f"{rel}:{i}: email: {m.group(0)[:160]}")
+                pos = line.find("@", pos + 1)
     return problems
 
 

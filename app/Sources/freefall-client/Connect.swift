@@ -14,7 +14,7 @@ enum Connect {
         var cfg = SessionConfig()
         if let b = args.options["brain"] {
             let s = b.contains("/v1/") ? b : b.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/v1/session"
-            guard let u = URL(string: s) else { fail("bad --brain URL") }
+            guard let u = BrainLaunch.sessionURL(s) else { fail("bad --brain URL (use wss:// for remote hosts)") }
             cfg.brainURL = u
         }
         cfg.mode = args.mode(default: .background)

@@ -119,16 +119,20 @@ class QuartzBackend:
                 etype = drag_t if self.buttons_down else Q.kCGEventMouseMoved
             elif e.kind == "mouse_down":
                 etype = down_t
-                self.buttons_down.add(e.button)
             elif e.kind == "mouse_up":
                 etype = up_t
-                self.buttons_down.discard(e.button)
             else:
                 etype = drag_t
             ev = Q.CGEventCreateMouseEvent(self.source, etype, (x, y), btn)
+            if ev is None:
+                raise RuntimeError("CGEventCreateMouseEvent returned None")
             if e.kind in {"mouse_down", "mouse_up"}:
                 Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, e.click_state)
             self._post(ev, e.flags)
+            if e.kind == "mouse_down":
+                self.buttons_down.add(e.button)
+            elif e.kind == "mouse_up":
+                self.buttons_down.discard(e.button)
             return
         if e.kind in {"key_down", "key_up"}:
             down = e.kind == "key_down"
@@ -148,10 +152,26 @@ class QuartzBackend:
                 self.down_flags.pop(e.key, None)
             return
         if e.kind == "unicode":
-            for down in (True, False):
-                ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
-                Q.CGEventKeyboardSetUnicodeString(ev, len(e.text.encode("utf-16-le")) // 2, e.text)
-                self._post(ev, e.flags)
+            # CGEventKeyboardSetUnicodeString caps at 20 UTF-16 code units;
+            # events.py slices by Python codepoints, so non-BMP chars can exceed 20.
+            chunk: list[str] = []
+            units = 0
+            parts: list[str] = []
+            for ch in e.text:
+                w = 2 if ord(ch) > 0xFFFF else 1
+                if chunk and units + w > 20:
+                    parts.append("".join(chunk))
+                    chunk, units = [], 0
+                chunk.append(ch)
+                units += w
+            if chunk:
+                parts.append("".join(chunk))
+            for part in parts:
+                n_units = len(part.encode("utf-16-le")) // 2
+                for down in (True, False):
+                    ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
+                    Q.CGEventKeyboardSetUnicodeString(ev, n_units, part)
+                    self._post(ev, e.flags)
             time.sleep(0.004)
             return
         if e.kind == "scroll":

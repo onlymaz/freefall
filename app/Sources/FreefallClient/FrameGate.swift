@@ -20,6 +20,7 @@ public struct FrameGate {
     /// Sample a luma grid from 32-bit BGRA (or RGBA) pixels.
     public static func grid(bytes: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: cols * rows)
+        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return out }
         let p = bytes.assumingMemoryBound(to: UInt8.self)
         // Sample at cell centers so a cell's point is not always its first pixel.
         let xs = (0..<cols).map { min(width - 1, ($0 * width + width / 2) / cols) * 4 }

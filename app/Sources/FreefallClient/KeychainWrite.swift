@@ -14,14 +14,18 @@ public enum KeychainWrite {
 /// into the UI, only "Saved in Keychain", and never written to files.
 /// `FREEFALL_KEYCHAIN_SERVICE` points tests at a throwaway service.
 public enum KeychainStore {
+    #if DEBUG
     public static var service = ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] ?? "ai.freefall.app"
+    #else
+    public static var service = "ai.freefall.app"
+    #endif
 
     @discardableResult
     public static func save(_ value: String, account: String) -> Bool {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service, kSecAttrAccount as String: account]
         let attributes: [String: Any] = [kSecValueData as String: Data(value.utf8),
-                                         kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked]
+                                         kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         return KeychainWrite.save(
             update: { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) },
             insert: { SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil) }

@@ -40,7 +40,11 @@ class OpenAIDecisions:
             "input": [{"role": "user", "content": parts}],
             "questions": [question(q) for q in questions],
         }
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        from .base import MalformedDecision
+
+        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise RuntimeError("missing OPENAI_API_KEY")
         # Pooled per base URL: risk, step_done and replan questions reuse one
         # warm TLS connection instead of a fresh handshake per call.
         response = await client(self.base_url).post(
@@ -50,7 +54,13 @@ class OpenAIDecisions:
             timeout=httpx.Timeout(30.0, connect=10.0),
         )
         response.raise_for_status()
-        return answers(questions, response.json()["answers"], self.name, start)
+        try:
+            data = response.json()
+            if not isinstance(data, dict) or "answers" not in data:
+                raise ValueError("missing answers")
+            return answers(questions, data["answers"], self.name, start)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise MalformedDecision(f"invalid Decisions response: {type(exc).__name__}") from exc
 
 
 def create(model, config):

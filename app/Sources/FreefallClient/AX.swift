@@ -181,7 +181,8 @@ public struct AXNode: CustomStringConvertible {
 
     public var description: String {
         let name = [title, label, identifier].first(where: { !$0.isEmpty }) ?? ""
-        return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(value.map { " value='\($0.prefix(60))'" } ?? "")"
+        let shown = isSecure ? nil : value.map { " value='\($0.prefix(60))'" }
+        return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(shown ?? "")"
     }
 }
 

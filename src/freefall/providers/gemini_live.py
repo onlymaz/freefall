@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import ssl
 import time
 from dataclasses import dataclass, field
@@ -251,8 +252,19 @@ class GeminiLiveSession:
 
     async def connect(self, timing: StreamTiming | None = None) -> None:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
+        from ..config import is_loopback_host
+
         self._closed = False
         url = build_ws_url(self.base_url)
+        parsed = urlparse(url)
+        if (
+            parsed.scheme == "ws"
+            and not is_loopback_host(parsed.hostname)
+            and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1"
+        ):
+            raise ProviderError(
+                f"refusing cleartext ws:// to {parsed.hostname!r}; use wss:// or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
+            )
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
         self._ws_cm = connect(
             url,
@@ -342,9 +354,9 @@ class GeminiLiveSession:
                 await asyncio.sleep(0.1)
                 if self._ws is not None or self._closed:
                     break
-        if self._ws is None:
-            raise ProviderError("Gemini Live WebSocket is not connected")
         async with self._send_lock:
+            if self._ws is None:
+                raise ProviderError("Gemini Live WebSocket is not connected")
             await self._ws.send(json.dumps(payload))
         self.last_send_at = self._clock()
 
@@ -377,7 +389,9 @@ class GeminiLiveSession:
             return msg
 
     async def _rotate(self) -> bool:
-        """Open a new socket with the resumption handle (no reconnect budget)."""
+        """Open a new socket with the resumption handle (bounded by max_reconnects)."""
+        if self._closed or self.state.reconnect_count >= self.config.max_reconnects:
+            return False
         cm = self._ws_cm
         self._ws_cm = None
         self._ws = None
@@ -388,6 +402,9 @@ class GeminiLiveSession:
                 pass
         self.state.reconnect_count += 1
         self.state.go_away_received = False
+        await asyncio.sleep(min(2.0, 0.25 * (2 ** (self.state.reconnect_count - 1))))
+        if self._closed:
+            return False
         try:
             await self.connect()
         except Exception:
@@ -528,8 +545,11 @@ class GeminiLiveSession:
             if self._cancel_event.is_set():
                 return
 
+            ws = self._ws
+            if ws is None:
+                raise ProviderError("Gemini Live WebSocket is not connected")
             try:
-                recv_task = asyncio.create_task(self._ws.recv())
+                recv_task = asyncio.create_task(ws.recv())
                 cancel_task = asyncio.create_task(self._cancel_event.wait())
                 done, pending = await asyncio.wait(
                     {recv_task, cancel_task},
@@ -556,8 +576,9 @@ class GeminiLiveSession:
             self._handle_control_fields(msg)
 
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live error: {status}")
+                err = msg["error"]
+                status = (err.get("status") or err.get("code") or "unknown") if isinstance(err, Mapping) else err
+                raise ProviderError(f"Gemini Live error: {redact(str(status), (self._key,))}")
 
             usage = msg.get("usageMetadata") or msg.get("usage_metadata")
             if isinstance(usage, Mapping) and timing is not None:

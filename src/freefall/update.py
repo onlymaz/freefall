@@ -28,7 +28,6 @@ import base64
 import binascii
 import hashlib
 import http.client
-import ipaddress
 import json
 import os
 import re
@@ -106,8 +105,15 @@ class Feed:
     def check_url(self, url: str) -> None:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        netloc = host if parts.port is None else f"{host}:{parts.port}"
-        if parts.scheme != self.scheme or netloc not in self.allowed or parts.username or parts.password:
+        netloc_host = f"[{host}]" if ":" in host else host
+        netloc = netloc_host if parts.port is None else f"{netloc_host}:{parts.port}"
+        if (
+            parts.scheme != self.scheme
+            or netloc not in self.allowed
+            or parts.username is not None
+            or parts.password is not None
+            or "@" in parts.netloc
+        ):
             raise UpdateError(
                 f"Refused a download from {parts.scheme}://{netloc or '?'}: updates come only from GitHub over HTTPS."
             )
@@ -117,13 +123,13 @@ class Feed:
         """A fake GitHub on this machine (tests). Refuses any other address."""
         parts = urlsplit(base.rstrip("/"))
         host = (parts.hostname or "").lower()
-        try:
-            loop = host == "localhost" or ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loop = False
+        from .config import is_loopback_host
+
+        loop = is_loopback_host(host)
         if parts.scheme != "http" or not loop or parts.port is None:
             raise UpdateError(f"{TEST_FEED_ENV} must be http://127.0.0.1:PORT, got {base!r}")
-        netloc = f"{host}:{parts.port}"
+        netloc_host = f"[{host}]" if ":" in host else host
+        netloc = f"{netloc_host}:{parts.port}"
         root = f"http://{netloc}"
         return cls(
             repo=repo,

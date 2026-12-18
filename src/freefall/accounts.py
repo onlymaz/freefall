@@ -23,9 +23,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import signal
 import subprocess
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -140,8 +140,41 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
         )
     except OSError:
         return None
+    buf = bytearray()
+    reader = None
+    stdout = getattr(p, "stdout", None)
+    if stdout is None:
+        try:
+            out, _ = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+                    os.killpg(p.pid, signal.SIGKILL)
+                else:
+                    p.kill()
+            except OSError:
+                p.kill()
+            try:
+                p.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            return None
+        return p.returncode, (out or b"")[:LIMIT].decode("utf-8", "replace")
+
+    def _drain() -> None:
+        while len(buf) < LIMIT:
+            chunk = stdout.read(min(4096, LIMIT - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        # Discard anything past LIMIT so the child never blocks on a full pipe.
+        while stdout.read(4096):
+            pass
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
     try:
-        out, _ = p.communicate(timeout=timeout)
+        p.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             # Windows has neither killpg nor SIGKILL: stop the CLI itself.
@@ -152,11 +185,15 @@ def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = 
         except OSError:
             p.kill()
         try:
-            p.communicate(timeout=1)
+            p.wait(timeout=1)
         except subprocess.TimeoutExpired:
             pass
+        reader.join(timeout=0.5)
+        stdout.close()
         return None
-    return p.returncode, out[:LIMIT].decode("utf-8", "replace")
+    reader.join(timeout=1.0)
+    stdout.close()
+    return p.returncode, buf.decode("utf-8", "replace")
 
 
 def check(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None, timeout: float = TIMEOUT) -> str:

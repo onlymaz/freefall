@@ -62,6 +62,9 @@ def take_owner_token() -> str | None:
     return token if token and len(token) >= 32 else None
 
 
+MAX_SESSIONS = 4
+
+
 def owner_proof(token: str, role: bytes, nonce: str) -> str:
     return hmac.new(token.encode(), role + nonce.encode(), hashlib.sha256).hexdigest()
 
@@ -130,6 +133,9 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
+        if len(self.sessions) >= MAX_SESSIONS:
+            await ws.close(1013, "too many sessions")
+            return
         s = Session(self.cfg, ws, task_ids=self.task_ids)
         try:
             async with asyncio.timeout(10):
@@ -191,16 +197,21 @@ class Hub:
                 async with asyncio.timeout(5):
                     line = await reader.readline()
                 req = json.loads(line)
+                if not isinstance(req, dict):
+                    raise ValueError("invalid control request")
                 if token is not None:  # Windows loopback port: anyone local can connect
-                    presented = req.pop("token", None) if isinstance(req, dict) else None
+                    presented = req.pop("token", None)
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
-                if not self.sessions:
+                sessions = (
+                    [s for s in self.sessions if s.owner] if self._owner_token is not None else list(self.sessions)
+                )
+                if not sessions:
                     result = {"offline": True}
-                elif len(self.sessions) > 1:
+                elif len(sessions) > 1:
                     raise ValueError("connect only one app for MCP control")
                 else:
-                    result = {"value": await next(iter(self.sessions)).call(**req)}
+                    result = {"value": await sessions[0].call(**req)}
             except ValueError as exc:
                 result = {"error": str(exc)}
             except Exception:
@@ -211,6 +222,11 @@ class Hub:
             # Also on cancellation, which propagates: nothing is answered then.
             self._control_tasks.discard(task)
             writer.close()
+            if hasattr(writer, "wait_closed"):
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
 
     async def cancel_control(self) -> None:
         """Brain shutdown: cancel the control requests still running and wait
@@ -285,14 +301,18 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, *, allow_remote=False):
+    from ..config import is_loopback_host
+
+    if not allow_remote and not is_loopback_host(host):
+        raise ValueError(f"refusing to bind brain to non-loopback host {host!r} without --allow-remote")
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
-            control = await asyncio.start_unix_server(hub.control, path)
+            control = await asyncio.start_unix_server(hub.control, path, limit=256 << 10)
         async with control:
             try:
                 await asyncio.Future()
